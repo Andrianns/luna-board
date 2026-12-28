@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, theme, run, setShared, shared, setAgentOrder, agents, checking, window, readTextFile, home, hc, openOverlay, exec, notify } from "herdr";
+import { spaces, theme, run, setShared, shared, setAgentOrder, agents, checking, window, readTextFile, home, hc, openOverlay, exec, notify, settings } from "herdr";
 import { MAX_WORKERS, STATUS, activeSpace, mainTab, sessionTab, workersOf, tabStatus, providerOf, workerSession } from "./luna.js";
 import * as fs from "fs/promises";
 
@@ -19,9 +19,47 @@ function appIcon(program, size, color) {
 
 export default class LunaExplorer extends View {
   init(_props, cx) {
+    // Height of the agents list, set by dragging the divider above WORKERS (null: fit content).
+    this.agentsHeight = Number(localStorage.getItem("explorer.agentsHeight")) || null;
+    this.drag = null;
     if (checking()) return;
     this.refreshWorkers(cx);
     cx.timer.every(2200, (cx) => this.refreshWorkers(cx));
+  }
+
+  // Drag up for more workers, down for fewer; a double click goes back to automatic.
+  splitter(t, count) {
+    const zoom = () => settings().zoom || 1;
+    const stop = () => {
+      if (!this.drag) return;
+      this.drag = null;
+      if (this.agentsHeight) localStorage.setItem("explorer.agentsHeight", String(this.agentsHeight));
+    };
+    return h_flex().id("luna-explorer-split").h(17).flex_none().px(10).items_center().cursor_row_resize()
+      .tooltip("Geser untuk mengatur tinggi Workers")
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count === 2) {
+          this.drag = null;
+          this.agentsHeight = null;
+          localStorage.removeItem("explorer.agentsHeight");
+          cx.notify();
+          return;
+        }
+        this.drag = { y: e.position.y, height: this.agentsHeight ?? Math.min(260, count * 44) };
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (!this.drag) return;
+        if (e.pressed_button !== "left") return stop();
+        const max = Math.max(44, (this.height ?? 600) - 150);
+        const next = this.drag.height + (e.position.y - this.drag.y) / zoom();
+        this.agentsHeight = Math.round(Math.max(0, Math.min(max, next)));
+        cx.notify();
+      })
+      .on_window_mouse_up("left", stop)
+      .child(div().h(1).flex_1().bg(this.drag ? t.accent : t.border))
+      .child(div().h(5).w(34).mx(6).flex_none().bg(this.drag ? t.accent : t.input))
+      .child(div().h(1).flex_1().bg(this.drag ? t.accent : t.border));
   }
 
   refreshWorkers(cx) {
@@ -253,7 +291,8 @@ export default class LunaExplorer extends View {
     }
     setAgentOrder(order);
 
-    return v_flex().size_full().min_h(0).bg(t.chrome).font_family("IBM Plex Mono").text_size(13)
+    return v_flex().id("luna-explorer").size_full().min_h(0).bg(t.chrome).font_family("IBM Plex Mono").text_size(13)
+      .on_size_change((size) => { this.height = size.height / (settings().zoom || 1); })
       .child(this.heading(t, "AGENTS",
         h_flex().gap(6).items_center()
           .child(div().text_size(11).text_color(t.dim).child(String(all.length)))
@@ -265,9 +304,11 @@ export default class LunaExplorer extends View {
               props: { machine: space?.machine ?? "" },
             }))
             .child(svg("mods/workspace-chrome/plus.svg").size(13)))))
-      .child(v_flex().id("luna-agents").flex_none().max_h(260).px(6).gap(2).overflow_y_scrollbar()
+      .child(v_flex().id("luna-agents").flex_none().px(6).gap(2).overflow_y_scrollbar()
+        .when(this.agentsHeight === null, (el) => el.max_h(260))
+        .when(this.agentsHeight !== null, (el) => el.h(Math.min(this.agentsHeight, Math.max(44, (this.height ?? 600) - 150))))
         .children(all.map((s) => this.agentRow(t, s))))
-      .child(div().h(1).mx(10).my(8).flex_none().bg(t.border))
+      .child(this.splitter(t, all.length))
       .child(this.heading(t, `WORKERS · ${space?.name ?? "—"}`,
         h_flex().gap(6).items_center()
           .child(div().text_size(11).text_color(t.dim).child(count))
