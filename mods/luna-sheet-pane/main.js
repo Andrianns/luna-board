@@ -40,7 +40,7 @@ export default class Pane extends View {
     return div()
       .id(id)
       .p(3)
-
+      
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => {

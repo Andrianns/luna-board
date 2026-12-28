@@ -151,56 +151,12 @@ def read_monitor(terminal, child):
     return {"worker": worker, "workers": workers, "activity": read_activity(terminal, child, workers) or []}
 
 
-def read_usage():
-    sessions = CODEX / "sessions"
-    # Only inspect recent rollouts, cap I/O per file, and return quota fields
-    # instead of the source messages.
-    days = sorted((path for path in sessions.glob("*/*/*") if path.is_dir()), reverse=True)[:7]
-    files = sorted(
-        (path for day in days for path in day.glob("rollout-*.jsonl")),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )[:12]
-    for path in files:
-        with path.open("rb") as file:
-            size = file.seek(0, os.SEEK_END)
-            file.seek(max(0, size - 2 * 1024 * 1024))
-            for line in reversed(file.read().splitlines()):
-                if b'"rate_limits"' not in line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                payload = record.get("payload") or {}
-                if record.get("type") != "event_msg" or payload.get("type") != "token_count":
-                    continue
-                limits = payload.get("rate_limits")
-                if not isinstance(limits, dict):
-                    continue
-                allowed = ("used_percent", "window_minutes", "resets_at")
-                kept = {
-                    key: {field: value[field] for field in allowed if field in value}
-                    for key in ("primary", "secondary")
-                    if isinstance(value := limits.get(key), dict)
-                }
-                if isinstance(limits.get("credits"), dict):
-                    kept["credits"] = {key: limits["credits"][key] for key in ("balance", "unlimited") if key in limits["credits"]}
-                if isinstance(limits.get("plan_type"), str):
-                    kept["plan_type"] = limits["plan_type"]
-                if kept:
-                    return {"limits": kept, "timestamp": record.get("timestamp")}
-    return None
-
-
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--bind-current"]:
         bind(os.environ["HC_TERMINAL_ID"], os.environ["CODEX_THREAD_ID"])
     else:
         try:
-            if sys.argv[1] == "--usage":
-                data = read_usage()
-            elif sys.argv[1] == "--activity":
+            if sys.argv[1] == "--activity":
                 data = read_activity(sys.argv[2], sys.argv[3])
             elif sys.argv[1] == "--monitor":
                 data = read_monitor(sys.argv[2], sys.argv[3])

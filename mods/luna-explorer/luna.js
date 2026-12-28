@@ -34,8 +34,8 @@ export const workerSession = (space) => {
 };
 export const workersOf = (space) => {
   const session = workerSession(space);
-  const snapshot = shared("luna.native-workers");
-  return session && snapshot?.key === session.key ? snapshot.workers : [];
+  const snapshot = session ? (shared("luna.workers-by-session") ?? {})[session.key] : null;
+  return snapshot?.workers ?? [];
 };
 export const tabStatus = (tab) => tab?.status ?? "idle";
 

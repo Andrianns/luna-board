@@ -2,6 +2,7 @@
   "id": "root",
   "type": "row",
   "title": "Luna Board",
+  "preview": "layouts/luna-board.png",
   "theme": "luna-board",
   "font": "JetBrains Mono",
   "ui_font": "IBM Plex Mono",
@@ -25,7 +26,7 @@
       "id": "sidebar",
       "type": "column",
       "size": {
-        "px": 268
+        "px": 231
       },
       "min": 44,
       "max": 480,
@@ -133,7 +134,7 @@
               "id": "panel",
               "type": "column",
               "size": {
-                "px": 400
+                "px": 434
               },
               "min": 320,
               "max": 900,
