@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, props, setShared, theme, window } from "herdr";
-import { monitoringFilters, renderMonitoring } from "./monitoring.js";
+import { monitoringFilters, renderMonitoring, renderMonitoringDetail } from "./monitoring.js";
 
 const COUNTS_KEY = "luna.review-summary.counts";
 const REFRESH_INTERVAL = 5 * 60 * 1000;
@@ -36,8 +36,13 @@ export default class LunaReviewSummary extends View {
     this.entered = checking();
     this.filters = { ...EMPTY_FILTERS };
     this.query = InputState.new({ placeholder: "Cari halaman atau NCM…" });
+    this.detailQuery = InputState.new({ placeholder: "Cari di rincian…" });
     this.findPic = InputState.new({ placeholder: "Cari nama PIC…" });
     this.query.on("change", (_e, ctx) => this.setFilter(ctx, "query", this.query.value()));
+    this.detailQuery.on("change", (_e, ctx) => {
+      if (this.detail) this.detail = { ...this.detail, query: this.detailQuery.value(), page: 0 };
+      ctx.notify();
+    });
     this.findPic.on("change", (_e, ctx) => ctx.notify());
     if (!checking()) {
       this.refresh(cx);
@@ -97,6 +102,13 @@ export default class LunaReviewSummary extends View {
     cx.notify();
   }
 
+  showDetail(cx, detail) {
+    this.openFilter = null;
+    this.detailQuery.set_value("");
+    this.detail = { ...detail, query: "", page: 0 };
+    cx.notify();
+  }
+
   open(cx, url) {
     if (typeof url !== "string" || !/^https?:\/\/[^\s]+$/i.test(url)) return;
     cx.spawn(async (ctx) => {
@@ -139,7 +151,8 @@ export default class LunaReviewSummary extends View {
   render() {
     const t = theme();
     const report = this.report;
-    const options = report ? monitoringFilters(report) : {};
+    const detail = this.detail;
+    const options = report && !detail ? monitoringFilters(report) : {};
     const filtered = SELECTORS.some(([key]) => Boolean(this.filters[key])) || Boolean(this.filters.query);
     return v_flex().id("review-summary-surface").size_full().min_h(0).relative()
       .top(this.entered ? 0 : 44).opacity(this.entered ? 1 : 0.08)
@@ -156,15 +169,23 @@ export default class LunaReviewSummary extends View {
           .child(action(t, "review-summary-refresh", "Muat ulang", (_e, cx) => this.refresh(cx, true), { disabled: this.loading }))
           .child(action(t, "review-summary-close", "Tutup", () => closeOverlay(props()?.overlay)))))
       .when(Boolean(this.error), (el) => el.child(div().px(18).py(8).text_color(t.blocked).child(this.error)))
-      .when(Boolean(report), (el) => el.child(h_flex().px(18).py(10).gap(8).flex_wrap().items_center().border_b(1).border_color(t.border)
+      .when(Boolean(detail), (el) => el.child(h_flex().px(18).py(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(action(t, "review-summary-back", "← Ringkasan", (_e, cx) => { this.detail = null; cx.notify(); }))
+        .child(div().min_w(0).flex_1().child(inputBox(t, this.detailQuery)))))
+      .when(Boolean(report && !detail), (el) => el.child(h_flex().px(18).py(10).gap(8).flex_wrap().items_center().border_b(1).border_color(t.border)
         .child(div().min_w(180).flex_1().child(inputBox(t, this.query)))
         .children(SELECTORS.map(([key, label, all, group]) => this.filter(t, key, label, all, options[group] ?? [])))
         .when(filtered, (row) => row.child(action(t, "review-summary-reset", "Reset", (_e, cx) => this.resetFilters(cx))))))
-      .child(v_flex().id("review-summary-body").min_h(0).flex_1().overflow_y_scrollbar()
+      .child(v_flex().id(detail ? "review-summary-detail-body" : "review-summary-body").min_h(0).flex_1().overflow_y_scrollbar()
         .child(v_flex().p(18).gap(12)
-          .when(Boolean(report), (el) => el.child(renderMonitoring(t, report, this.filters, {
+          .when(Boolean(report && !detail), (el) => el.child(renderMonitoring(t, report, this.filters, {
             open: (cx, url) => this.open(cx, url),
             changePage: (cx, page) => { this.filters = { ...this.filters, page }; cx.notify(); },
+            showDetail: (cx, selection) => this.showDetail(cx, selection),
+          })))
+          .when(Boolean(report && detail), (el) => el.child(renderMonitoringDetail(t, report, this.filters, detail, {
+            open: (cx, url) => this.open(cx, url),
+            changePage: (cx, page) => { this.detail = { ...this.detail, page }; cx.notify(); },
           })))
           .when(!report && this.loading, (el) => el.child(div().text_color(t.muted).child("Memuat ceklis, PIC, dan hasil review BE dari Confluence.")))));
   }
