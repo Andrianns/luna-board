@@ -2,7 +2,7 @@
 // Read-only view of the local session files (via luna-explorer/kiro_workers.py).
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { theme, exec, hc, home, props, window, checking } from "herdr";
+import { theme, exec, hc, appHome, props, window, checking } from "herdr";
 
 export default class LunaWorker extends View {
   init(_props, cx) {
@@ -21,8 +21,8 @@ export default class LunaWorker extends View {
         const { terminal, name } = props();
         // Removing a label that does not exist changes nothing, and returns the terminal's pid.
         this.pid ??= JSON.parse((await hc(["label", terminal, "luna.probe="])).stdout).pid;
-        const script = `${home()}/.config/herdr-app/mods/luna-explorer/kiro_workers.py`;
-        const result = await exec("python", ["-B", script, String(this.pid), name], { timeout: 8000 });
+        const script = `${appHome()}/mods/luna-explorer/kiro_workers.py`;
+        const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", script, String(this.pid), name], { timeout: 8000 });
         if (result.code === 0) { this.data = JSON.parse(result.stdout); this.error = null; }
         else this.error = "Sesi Kiro induk tidak ditemukan.";
       } catch (e) {

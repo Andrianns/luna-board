@@ -5,15 +5,13 @@
 //           Codex = newest rate_limits in ~/.codex/sessions (5h and weekly windows).
 //  - Workers: count / 20 meter and the list; clicking one shows its detail card.
 //
-// Programs: kiro-cli whoami, powershell (to read the newest Codex session line), hc read.
-// Files read: ~/.codex/auth.json (only name, email and plan claims; tokens are never shown).
-// Network: none of its own. Writes nothing.
+// Reads Codex account metadata and usage from CODEX_HOME (default: ~/.codex).
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, exec, hc, home, readTextFile, window, checking, shared, setShared, openOverlay } from "herdr";
+import { theme, run, exec, hc, appHome, window, checking, shared, setShared, openOverlay } from "herdr";
 import { MAX_WORKERS, STATUS, activeSpace, sessionTab, workersOf, tabStatus, leadPane, providerOf, workerSession } from "./luna.js";
-import { readKiroQuota } from "./quota.js";
+import { pythonCommand, readKiroQuota } from "./quota.js";
 
 const MONO = "IBM Plex Mono";
 const ACCOUNT_EVERY = 300_000;
@@ -26,26 +24,10 @@ function clockScene(hour) {
   return { art: "evening", sky: "#35232c" };
 }
 
-function b64url(s) {
-  const map = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const clean = s.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
-  let bits = 0, value = 0;
-  const bytes = [];
-  for (const ch of clean) {
-    const v = map.indexOf(ch);
-    if (v < 0) continue;
-    value = (value << 6) | v;
-    bits += 6;
-    if (bits >= 8) { bits -= 8; bytes.push((value >> bits) & 0xff); }
-  }
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    const c = bytes[i];
-    if (c < 0x80) out += String.fromCharCode(c);
-    else if (c < 0xe0) out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[++i] & 0x3f));
-    else out += String.fromCharCode(((c & 0x0f) << 12) | ((bytes[++i] & 0x3f) << 6) | (bytes[++i] & 0x3f));
-  }
-  return out;
+async function readCodex(kind) {
+  const result = await exec(pythonCommand(), ["-B", appHome() + "/mods/luna-board/codex.py", kind], { timeout: 20000 });
+  if (result.code !== 0) throw new Error("Codex data reader failed.");
+  return JSON.parse(result.stdout);
 }
 
 function ago(ms) {
@@ -102,18 +84,7 @@ export default class LunaBoard extends View {
           this.account[id] = { state: "ok", name: j.accountType === "BuilderId" ? "AWS Builder ID" : j.accountType ?? "Kiro",
             email: j.email ?? "—", plan: j.region ? `${j.accountType} · ${j.region}` : j.accountType ?? "—" };
         } else if (id === "codex") {
-          const raw = await readTextFile(`${home()}\\.codex\\auth.json`);
-          if (!raw) { this.account[id] = { state: "signed-out" }; cx.notify(); return; }
-          const auth = JSON.parse(raw);
-          const token = auth?.tokens?.id_token;
-          if (!token) {
-            this.account[id] = { state: "ok", name: auth?.OPENAI_API_KEY ? "API key" : "—", email: "—", plan: auth?.auth_mode ?? "—" };
-          } else {
-            const claims = JSON.parse(b64url(token.split(".")[1] ?? ""));
-            const openai = claims["https://api.openai.com/auth"] ?? {};
-            this.account[id] = { state: "ok", name: claims.name ?? "ChatGPT", email: claims.email ?? "—",
-              plan: `ChatGPT ${openai.chatgpt_plan_type ?? auth.auth_mode ?? ""}`.trim() };
-          }
+          this.account[id] = await readCodex("account");
         } else {
           this.account[id] = { state: "unknown" };
         }
@@ -175,13 +146,7 @@ export default class LunaBoard extends View {
       }
       if (id === "codex") {
         try {
-          const script = "$f = Get-ChildItem \"$env:USERPROFILE\\.codex\\sessions\" -Recurse -Filter *.jsonl | Sort-Object LastWriteTime -Descending | Select-Object -First 1; " +
-            "if ($f) { (Select-String -Path $f.FullName -Pattern '\"rate_limits\"' | Select-Object -Last 1).Line }";
-          const r = await exec("powershell", ["-NoProfile", "-Command", script], { timeout: 20000 });
-          const line = r.stdout.trim();
-          const j = line ? JSON.parse(line) : null;
-          const limits = j?.payload?.rate_limits ?? j?.payload?.info?.rate_limits ?? null;
-          this.usage.codex = limits ? { state: "ok", limits, at: j.timestamp ?? null } : { state: "none" };
+          this.usage.codex = await readCodex("usage");
         } catch (e) {
           this.usage.codex = { state: "error", error: String(e?.message ?? e) };
         }
@@ -358,8 +323,8 @@ export default class LunaBoard extends View {
     this.activity = current;
     cx.spawn(async (cx) => {
       try {
-        const script = `${home()}/.config/herdr-app/mods/luna-explorer/codex_workers.py`;
-        const result = await exec("python", ["-B", script, "--activity", session.terminal, worker.id], { timeout: 4000 });
+        const script = appHome() + "/mods/luna-explorer/codex_workers.py";
+        const result = await exec(pythonCommand(), ["-B", script, "--activity", session.terminal, worker.id], { timeout: 4000 });
         if (result.code === 0) {
           const items = JSON.parse(result.stdout);
           if (Array.isArray(items)) {

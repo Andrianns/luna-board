@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { checking, exec, home, notify, props, run, setShared, shared, spaces, theme, window } from "herdr";
+import { checking, exec, appHome, notify, props, run, setShared, shared, spaces, theme, window } from "herdr";
 
 const STATUS = { working: "WORKING", done: "DONE", blocked: "FAILED", idle: "IDLE" };
 
@@ -26,8 +26,8 @@ export default class CodexWorkerMonitor extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const script = `${home()}/.config/herdr-app/mods/luna-explorer/codex_workers.py`;
-        const result = await exec("python", ["-B", script, "--monitor", this.options.terminal, this.options.workerId], { timeout: 4000 });
+        const script = `${appHome()}/mods/luna-explorer/codex_workers.py`;
+        const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", script, "--monitor", this.options.terminal, this.options.workerId], { timeout: 4000 });
         if (result.code !== 0) throw new Error("Monitor unavailable");
         this.data = JSON.parse(result.stdout);
         this.error = this.data ? null : "Riwayat Codex belum tersedia untuk sesi ini.";
@@ -53,8 +53,8 @@ export default class CodexWorkerMonitor extends View {
     const { parentTab, terminal, workerId } = this.options;
     cx.spawn(async (cx) => {
       try {
-        const script = `${home()}/.config/herdr-app/mods/luna-explorer/codex_switch.py`;
-        const result = await exec("python", ["-B", script, terminal, workerId], { timeout: 10000 });
+        const script = `${appHome()}/mods/luna-explorer/codex_switch.py`;
+        const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", script, terminal, workerId], { timeout: 10000 });
         if (result.code !== 0) throw new Error("Codex switch failed");
         const reply = JSON.parse(result.stdout);
         if (reply.error) notify({ title: "Codex /subagents", body: reply.error, level: "warning" });

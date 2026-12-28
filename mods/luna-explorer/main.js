@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, theme, run, setShared, shared, setAgentOrder, agents, checking, window, readTextFile, home, hc, openOverlay, exec, notify, settings } from "herdr";
+import { spaces, theme, run, setShared, shared, setAgentOrder, agents, checking, window, readTextFile, home, appHome, hc, openOverlay, exec, notify, settings } from "herdr";
 import { MAX_WORKERS, STATUS, activeSpace, mainTab, sessionTab, workersOf, tabStatus, providerOf, workerSession } from "./luna.js";
 import * as fs from "fs/promises";
 
@@ -69,11 +69,11 @@ export default class LunaExplorer extends View {
     this.readingWorkers = true;
     cx.spawn(async (cx) => {
       try {
-        const base = `${home()}/.config/herdr-app`;
+        const base = appHome();
         let workers = null;
         if (session.provider === "codex") {
           try {
-            const result = await exec("python", ["-B", `${base}/mods/luna-explorer/codex_workers.py`, session.terminal], { timeout: 4000 });
+            const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", `${base}/mods/luna-explorer/codex_workers.py`, session.terminal], { timeout: 4000 });
             if (result.code === 0) workers = JSON.parse(result.stdout);
           } catch {
             // Use provider hook data if the local Codex store is unavailable.
@@ -86,7 +86,7 @@ export default class LunaExplorer extends View {
             this.pids[session.terminal] ??= JSON.parse((await hc(["label", session.terminal, "luna.probe="])).stdout).pid;
             const pid = this.pids[session.terminal];
             if (pid) {
-              const result = await exec("python", ["-B", `${base}/mods/luna-explorer/kiro_workers.py`, String(pid)], { timeout: 4000 });
+              const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", `${base}/mods/luna-explorer/kiro_workers.py`, String(pid)], { timeout: 4000 });
               if (result.code === 0) workers = JSON.parse(result.stdout);
             }
           } catch {
@@ -145,8 +145,8 @@ export default class LunaExplorer extends View {
     run("pane.focus", { terminal: session.terminal });
     cx.spawn(async (cx) => {
       try {
-        const script = `${home()}/.config/herdr-app/mods/luna-explorer/codex_switch.py`;
-        const result = await exec("python", ["-B", script, session.terminal, thread], { timeout: 10000 });
+        const script = `${appHome()}/mods/luna-explorer/codex_switch.py`;
+        const result = await exec(window()?.platform === "windows" ? "python" : "python3", ["-B", script, session.terminal, thread], { timeout: 10000 });
         if (result.code !== 0) throw new Error("Could not switch Codex thread");
         const reply = JSON.parse(result.stdout);
         if (reply.error) {
