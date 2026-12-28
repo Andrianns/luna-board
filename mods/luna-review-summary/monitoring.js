@@ -10,7 +10,7 @@ const STATUS = {
 const EVIDENCE = { present: "Hasil BE terisi", absent: "Hasil BE kosong", unknown: "Hasil BE belum terverifikasi" };
 const ROLE = { BE: "BE", FE: "FE", Unknown: "Role belum diketahui" };
 // A reviewer's own progress on one NCM page: one checked feature counts as reviewed.
-const MINE = { todo: "Belum direview", done: "Sudah direview" };
+const MINE = { done: "Sudah direview", todo: "Belum direview" };
 const PALETTE = {
   blue: { ink: "#bbddff", fill: "#27486a" },
   sage: { ink: "#b2f0c6", fill: "#254d3e" },
@@ -29,6 +29,15 @@ const MINE_COLOR = { todo: PALETTE.amber, done: PALETTE.sage };
 const CLEAR = "#00000000";
 const GROW = { duration: 720, easing: "ease-out" };
 const PAGE_SIZE = 12;
+// Same cut as FIRST_2026_PAGE in mods/luna-board/confluence_tasks.py: Confluence ids only grow, and
+// CQL shows the first 2026 "Hasil Code Review" page is 1519927381 (the MCP sends no created date).
+const FIRST_2026_PAGE = 1519927381;
+const YEAR = { "2026": "2026", older: "2025 & sebelumnya" };
+export const DEFAULT_YEAR = "2026";
+function yearOf(page) {
+  const id = Number(/\/pages\/(\d+)/.exec(page.url ?? "")?.[1]);
+  return !id ? "" : id >= FIRST_2026_PAGE ? "2026" : "older";
+}
 const normalize = (value) => String(value ?? "").toLocaleLowerCase().trim();
 const number = (value) => Number.isFinite(value) && value >= 0 ? value : null;
 const roleOf = (reviewer) => ["BE", "FE"].includes(reviewer.role) ? reviewer.role : "Unknown";
@@ -98,6 +107,7 @@ export function monitoringFilters(source) {
   return {
     roles: options(ROLE),
     pics: names.map((name) => ({ value: name, label: name })),
+    years: options(YEAR),
     statuses: options({ ...STATUS, anomaly: "Anomali" }),
     evidence: options(EVIDENCE),
   };
@@ -112,6 +122,7 @@ export function filteredMonitoringPages(source, filters = {}) {
     const evidence = evidenceOf(page);
     const anomaly = anomalies.has(page.url);
     const reviewers = page.reviewers ?? [];
+    if (active(filters.year) && yearOf(page) !== filters.year) return [];
     if (active(filters.status) && (filters.status === "anomaly" ? !anomaly : filters.status !== status)) return [];
     if (active(filters.evidence) && filters.evidence !== evidence) return [];
     if ((active(filters.role) || active(filters.pic)) && !reviewers.some((reviewer) => reviewerMatches(reviewer, filters))) return [];
@@ -316,7 +327,8 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
   const pages = personDetailPages(source, filters, detail);
   const tone = ROLE_COLOR[detail.key];
   const counts = Object.fromEntries(Object.keys(MINE).map((state) => [state, pages.filter((item) => item.mine.state === state).length]));
-  const segment = detail.segment ?? "all";
+  // Opens on what this person already reviewed.
+  const segment = detail.segment ?? "done";
   const shownPages = segment === "all" ? pages : pages.filter((item) => item.mine.state === segment);
   // NCMs still to review first.
   const order = { todo: 0, done: 1 };
@@ -326,7 +338,7 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
   const ncm = ncmTotal(filteredMonitoringPages(source, filters));
   const percent = ncm ? Math.round(counts.done / ncm * 100) : 0;
   const { current, lastPage, rows } = pageWindow(shownPages, detail.page);
-  const pick = (value) => (_e, cx) => update(cx, { segment: segment === value ? "all" : value, page: 0 });
+  const pick = (value) => (_e, cx) => update(cx, { segment: value, page: 0 });
   return v_flex().gap(12)
     .child(reveal(box(t, tone).gap(10)
       .child(h_flex().gap(10).items_center()
@@ -340,9 +352,9 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
       .child(bar(t, counts.done, ncm, tone.ink, 10))
       .child(dim(t, counts.done + " dari " + ncm + " NCM sudah direview · " + checked + "/" + total + " fitur dicentang")), 0))
     .child(h_flex().gap(8)
-      .child(tile(t, "person-tile-all", "NCM tercantum", pages.length, PALETTE.slate, segment === "all", pick("all"), 1))
       .children(Object.keys(MINE).map((state, index) => tile(t, "person-tile-" + state, MINE[state], counts[state],
-        MINE_COLOR[state], segment === state, pick(state), index + 2))))
+        MINE_COLOR[state], segment === state, pick(state), index + 1)))
+      .child(tile(t, "person-tile-all", "NCM tercantum", pages.length, PALETTE.slate, segment === "all", pick("all"), 3)))
     .child(box(t).gap(4)
       .child(h_flex().justify_between().px(8).pb(4)
         .child(title(t, (segment === "all" ? "NCM tercantum" : MINE[segment]) + " · " + shownPages.length))
@@ -355,8 +367,9 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
 export function monitoringDetailPages(source, filters, detail) {
   const personal = detail.kind === "personal";
   const query = normalize(detail.query);
-  return filteredMonitoringPages(source, personal ? {} : filters).filter((item) => {
-    if (personal && (!item.personal || (["done", "ready"].includes(detail.key) && item.status !== detail.key))) return false;
+  return filteredMonitoringPages(source, personal ? { year: filters.year } : filters).filter((item) => {
+    if (personal && (!item.personal || (detail.key === "done" && !(item.personalChecked > 0))
+      || (detail.key === "ready" && !(item.personalChecked === 0 && item.reviewerChecked === 0 && item.evidence === "absent")))) return false;
     if (detail.kind === "status" && detail.key && item.status !== detail.key) return false;
     if (detail.kind === "evidence" && detail.key && item.evidence !== detail.key) return false;
     if (detail.kind === "role" && !(item.reviewers ?? []).some((reviewer) =>
@@ -372,11 +385,12 @@ export function renderMonitoringDetail(t, report, filters, detail, actions) {
   const pages = monitoringDetailPages(report, filters, detail);
   const personal = detail.kind === "personal";
   const visibleFilters = detail.kind === "role" ? { ...filters, role: detail.key } : personal ? {} : filters;
+  const board = report.readySnapshot?.boards?.[filters.year ?? ""];
   const totals = {
-    total: report.total,
-    done: report.done,
-    ready: report.details?.statusCounts?.ready,
-    checks: report.checked + "/" + report.totalChecks,
+    total: board?.total ?? report.total,
+    done: board?.done ?? report.done,
+    ready: board?.ready ?? report.details?.statusCounts?.ready,
+    checks: board ? board.checked + "/" + board.totalChecks : report.checked + "/" + report.totalChecks,
   };
   const checked = pages.reduce((total, item) => total + (number(item.personalChecked) ?? 0), 0);
   const totalChecks = pages.reduce((total, item) => total + (number(item.personalTotal) ?? 0), 0);
@@ -398,14 +412,22 @@ export function renderMonitoring(t, source, filters = {}, { open, changePage, sh
   const report = withKnownRoles(source);
   const details = report?.details;
   const counts = details?.statusCounts;
-  const ready = [counts?.ready, counts?.readyVerified, counts?.readyCandidates].every(Number.isInteger)
+  // Card numbers come from the per-NCM scan (confluence_tasks.board_counts) when it ran.
+  const board = report?.readySnapshot?.boards?.[filters.year ?? ""];
+  const ready = board ? board.ready : [counts?.ready, counts?.readyVerified, counts?.readyCandidates].every(Number.isInteger)
     ? counts.ready : null;
+  const checks = board ? board.checked + "/" + board.totalChecks
+    : report?.checked == null || report?.totalChecks == null ? null : report.checked + "/" + report.totalChecks;
   const out = v_flex().min_w(0).gap(12)
     .child(h_flex().gap(8).items_stretch()
-      .child(metric(t, "total", "Total review saya", report?.total, PALETTE.blue, showDetail, 0))
-      .child(metric(t, "done", "Done Review", report?.done, PALETTE.sage, showDetail, 1))
+      .child(metric(t, "total", "Total review saya", board?.total ?? report?.total, PALETTE.blue, showDetail, 0))
+      .child(metric(t, "done", "Done Review", board?.done ?? report?.done, PALETTE.sage, showDetail, 1))
       .child(metric(t, "ready", "Ready to Review", ready, PALETTE.amber, showDetail, 2))
-      .child(metric(t, "checks", "Ceklis saya", report?.checked == null || report?.totalChecks == null ? null : report.checked + "/" + report.totalChecks, PALETTE.lilac, showDetail, 3)));
+      .child(metric(t, "checks", "Fitur saya", checks, PALETTE.lilac, showDetail, 3)))
+    .when(Boolean(board), (el) => el.child(dim(t, [board.read + "/" + board.total + " NCM terbaca",
+      board.partial + " baru sebagian", board.byOthers + " sudah direview orang lain",
+      board.beOnly + " ada hasil BE tanpa ceklis", board.unverified ? board.unverified + " belum terverifikasi" : ""]
+      .filter(Boolean).join(" · "))));
   if (!details) return out.child(dim(t, "Rincian monitoring belum tersedia."));
   const pages = filteredMonitoringPages(report, filters);
   const statusCounts = Object.keys(STATUS).map((key) => [key, STATUS[key], pages.filter((page) => page.status === key).length,
@@ -420,7 +442,7 @@ export function renderMonitoring(t, source, filters = {}, { open, changePage, sh
     .when(Boolean(coverage), (el) => el.child(dim(t, [coverage.scope,
       coverage.scannedPages + "/" + coverage.totalPages + " halaman diperiksa",
       coverage.complete ? "" : "cakupan parsial"].filter(Boolean).join(" · "))))
-    .when(ready != null && counts.readyVerified < counts.readyCandidates,
+    .when(!board && ready != null && counts.readyVerified < counts.readyCandidates,
       (el) => el.child(dim(t, "Verifikasi Ready: " + counts.readyVerified + "/" + counts.readyCandidates + " kandidat saya.")))
     .child(h_flex().gap(8).items_stretch()
       .child(breakdown(t, "status", "Status halaman", statusCounts, pages.length, PALETTE.slate, showDetail, 4))

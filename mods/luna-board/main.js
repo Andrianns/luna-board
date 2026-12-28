@@ -365,24 +365,25 @@ export default class LunaBoard extends View {
   reviewerSummary(t) {
     const report = this.reviewDashboard;
     const saved = shared(READY_KEY);
-    const fresh = saved?.coverage && Number.isInteger(saved.ready) &&
-      Date.now() - saved.checkedAt <= READY_CACHE_MAX_AGE;
-    const quick = report?.readyCoverage && Number.isInteger(report.ready);
-    const chosen = quick && (report.readyCoverage.complete || !fresh) ?
-      { ready: report.ready, coverage: report.readyCoverage } : fresh ? saved : null;
-    const readyDetail = !chosen ? "Verifikasi di Summary" : chosen.coverage.complete ? "Hasil BE dan ceklis kosong" :
-      chosen.coverage.scannedPages + "/" + chosen.coverage.totalPages + " kandidat terverifikasi";
+    // Per-NCM numbers from the detailed scan; one checked feature counts as reviewed.
+    const board = saved?.board && Date.now() - saved.checkedAt <= READY_CACHE_MAX_AGE ? saved.board : null;
+    const total = board?.total ?? report?.total;
+    const missing = board && Number.isInteger(board.total) ? board.total - board.read : 0;
+    const totalDetail = !board ? "Semua review saya" : missing > 0 ? board.read + " terbaca · " + missing + " belum terbaca"
+      : "NCM 2026 yang mencantumkan saya";
+    // Short on the board; the per-bucket breakdown lives in the PIC & anomali modal.
     const summary = this.offsetFrame(t, this.card(t).min_w(0).border_color(t.accent)
       .child(div().font_semibold().text_size(11).text_color(t.foreground).child("Summary"))
       .child(div().text_size(19).font_semibold().text_color(t.accent)
-        .child(report ? report.checked + "/" + report.totalChecks : "—"))
-      .child(div().text_size(10.5).text_color(t.muted).child(report ? "Ceklis saya · " + report.inProgress + " parsial" : "Ceklis saya"))
+        .child(board ? board.done + "/" + board.read + " NCM" : "—"))
+      .child(div().text_size(10.5).text_color(t.muted)
+        .child(board ? board.read - board.done + " NCM belum saya review" : "Menunggu pemindaian Confluence…"))
       .child(h_flex().child(this.action(t, "luna-review-summary-details", "PIC & anomali", () =>
         this.openReviewSummary()))), true);
 
     return v_flex().flex_none().mt(5).pt(10).gap(10).border_t(1).border_color(t.border)
       .child(h_flex().justify_between().items_center().gap(6)
-        .child(this.label(t, "RINGKASAN REVIEWER"))
+        .child(this.label(t, board ? "RINGKASAN REVIEWER · 2026" : "RINGKASAN REVIEWER"))
         .child(this.action(t, "luna-board-open-reviewer", "Buka Reviewer →", () => {
           run("layout.show", { id: "reviewer-panel" });
           run("layout.hide", { id: "panel" });
@@ -391,10 +392,10 @@ export default class LunaBoard extends View {
       .when(Boolean(this.confluenceError), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.confluenceError)))
       .child(h_flex().items_stretch().gap(10)
         .child(summary)
-        .child(this.reviewStat(t, "Total Review", report?.total, "Semua review saya", t.foreground)))
+        .child(this.reviewStat(t, "Total Review", total, totalDetail, t.foreground)))
       .child(h_flex().items_stretch().gap(10)
-        .child(this.reviewStat(t, "Done Review", report?.done, "Ceklis saya lengkap", t.accent))
-        .child(this.reviewStat(t, "Ready to Review", chosen?.ready, readyDetail, t.working)));
+        .child(this.reviewStat(t, "Done Review", board?.done, "NCM sudah saya centang (min. 1 fitur)", t.accent))
+        .child(this.reviewStat(t, "Ready to Review", board?.ready, "NCM kosong: tanpa hasil BE & ceklis", t.working)));
   }
 
   action(t, id, text, fn) {

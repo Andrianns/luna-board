@@ -1,5 +1,6 @@
 """Read assigned review tasks from the locally configured Confluence MCP."""
 import json
+import re
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -14,6 +15,17 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 
 SERVER = "mcp_confulence_bri"
+# ponytail: the MCP sends no created date, so a page's year comes from its Confluence id, which only
+# grows. Checked with CQL: the last 2025 "Hasil Code Review" page is 1490465464 and the first 2026
+# one is 1519927381. Upgrade path: have the MCP return each page's created date. Keep in sync with
+# FIRST_2026_PAGE in mods/luna-review-summary/monitoring.js.
+FIRST_2026_PAGE = 1519927381
+YEARS = ("2026", "older", "")
+
+
+def page_year(page):
+    match = re.search(r"/pages/(\d+)", page.get("url") or "")
+    return "" if not match else "2026" if int(match.group(1)) >= FIRST_2026_PAGE else "older"
 
 
 def mcp_process(app_home):
@@ -138,15 +150,48 @@ def summary(app_home, include_details, refresh):
     return data
 
 
+def board_counts(data, year=""):
+    """Card numbers per NCM page that lists me: one checked feature means I reviewed it."""
+    def n(value):
+        return value if type(value) is int and value >= 0 else 0
+    mine = [page for page in data["details"].get("pages") or []
+            if page.get("personal") and (not year or page_year(page) == year)]
+    done = [page for page in mine if n(page.get("personalChecked")) > 0]
+    rest = [page for page in mine if n(page.get("personalChecked")) == 0]
+    quiet = [page for page in rest if page.get("reviewerChecked") == 0]
+    ready = sum(1 for page in quiet if page.get("backendResult") == "absent")
+    by_others = sum(1 for page in rest if n(page.get("reviewerChecked")) > 0)
+    be_only = sum(1 for page in quiet if page.get("backendResult") == "present")
+    return {
+        # The MCP's own total counts every year; per-year totals are what was read.
+        "total": data.get("total") if not year else len(mine),
+        "read": len(mine),
+        "done": len(done),
+        "partial": sum(1 for page in done if n(page.get("personalChecked")) < n(page.get("personalTotal"))),
+        # Ready: nobody checked anything and the BE result is still empty.
+        "ready": ready,
+        "byOthers": by_others,
+        "beOnly": be_only,
+        # Untouched by me but the page's checkboxes or BE result could not be read.
+        "unverified": len(rest) - ready - by_others - be_only,
+        "checked": sum(n(page.get("personalChecked")) for page in mine),
+        "totalChecks": sum(n(page.get("personalTotal")) for page in mine),
+    }
+
+
 def ready_snapshot(data):
     counts = data["details"].get("statusCounts") or {}
     ready, verified, candidates = (counts.get(key) for key in ("ready", "readyVerified", "readyCandidates"))
+    boards = {year: board_counts(data, year) for year in YEARS}
+    board = boards["2026"]
     if not all(type(value) is int and value >= 0 for value in (ready, verified, candidates)):
-        return {"ready": None, "coverage": None, "checkedAt": data.get("checkedAt")}
+        return {"ready": None, "coverage": None, "checkedAt": data.get("checkedAt"), "board": board, "boards": boards}
     return {
         "ready": ready,
         "checkedAt": data["checkedAt"],
         "coverage": {"complete": verified == candidates, "scannedPages": verified, "totalPages": candidates},
+        "board": board,
+        "boards": boards,
     }
 
 

@@ -1,12 +1,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, props, setShared, theme, window } from "herdr";
-import { monitoringFilters, renderMonitoring, renderMonitoringDetail } from "./monitoring.js";
+import { DEFAULT_YEAR, monitoringFilters, renderMonitoring, renderMonitoringDetail } from "./monitoring.js";
 
 const COUNTS_KEY = "luna.review-summary.counts";
 const REFRESH_INTERVAL = 5 * 60 * 1000;
-const EMPTY_FILTERS = { query: "", role: "", pic: "", status: "", evidence: "", page: 0 };
+const EMPTY_FILTERS = { query: "", year: DEFAULT_YEAR, role: "", pic: "", status: "", evidence: "", page: 0 };
 const SELECTORS = [
+  ["year", "Tahun", "Semua tahun", "years"],
   ["role", "Role", "Semua role", "roles"],
   ["pic", "PIC", "Semua PIC", "pics"],
   ["status", "Status", "Semua status", "statuses"],
@@ -86,7 +87,7 @@ export default class LunaReviewSummary extends View {
         if (!Number.isInteger(report.total) || !report.details) throw new Error("Ringkasan Confluence tidak valid.");
         this.report = report;
         this.checkedAt = report.checkedAt;
-        if (report.readySnapshot?.coverage) setShared(COUNTS_KEY, report.readySnapshot);
+        if (report.readySnapshot?.coverage || report.readySnapshot?.board) setShared(COUNTS_KEY, report.readySnapshot);
       } catch (failure) {
         this.error = failure.message;
       } finally {
@@ -190,7 +191,7 @@ export default class LunaReviewSummary extends View {
     const report = this.report;
     const detail = this.detail;
     const options = report && !detail ? monitoringFilters(report) : {};
-    const filtered = SELECTORS.some(([key]) => Boolean(this.filters[key])) || Boolean(this.filters.query);
+    const filtered = SELECTORS.some(([key]) => this.filters[key] !== EMPTY_FILTERS[key]) || Boolean(this.filters.query);
     return v_flex().id("review-summary-surface").size_full().min_h(0).relative()
       .top(up ? 0 : this.leaving ? 18 : 44).opacity(up ? 1 : this.leaving ? 0 : 0.08)
       .transition("top", motion).transition("opacity", motion)
