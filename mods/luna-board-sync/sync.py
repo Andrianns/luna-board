@@ -1,234 +1,301 @@
-"""Export reviewed changes to the portable Luna template without copying Herdr state."""
+"""Two-way sync between this Herdr home and the Luna Board repository.
 
-import argparse
-import difflib
+sync.py preview|apply <herdr home> [digest] [remote|local]
+
+Each file is compared three ways: the last synced version (base), this computer and GitHub.
+Only one side changed: that side wins. Both changed: merged, or reported as a conflict.
+A private clone lives in <home>/data/luna-board-sync/checkout.
+"""
+
+from datetime import datetime
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
+ORIGIN = "https://github.com/Andrianns/luna-board.git"
+TEXT = {".json", ".js", ".py", ".svg", ".txt"}
+BINARY = {".ttf", ".otf", ".png"}
+SKIP_FILES = {"gpui-kit.d.ts", "herdr.d.ts", "jsconfig.json"}
+SKIP_MODS = {"luna-panel", "luna-delegate"}  # old local leftovers
+LAYOUT, THEME = "layouts/luna-board.json", "themes/luna-board.json"
+ALIASES = {LAYOUT: "layouts/luna.json", THEME: "themes/luna.json"}
+LOCAL_KEYS = ("title", "theme", "preview", "cloned_from")  # differ per computer
 
-ORIGINS = {
-    "https://github.com/andrianns/luna-board",
-    "git@github.com:andrianns/luna-board",
-    "ssh://git@github.com/andrianns/luna-board",
-}
-TEXT = {".json", ".js", ".py", ".svg"}
 
-
-def git(repo, *args, code=(0,)):
+def run(args, cwd=None, code=(0,), binary=False, timeout=60):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=25)
+    result = subprocess.run(args, cwd=cwd, capture_output=True, env=env, timeout=timeout)
     if result.returncode not in code:
-        raise ValueError((result.stderr or result.stdout).strip() or "Git command failed.")
-    return result.stdout
+        message = (result.stderr or result.stdout).decode("utf-8", "replace").strip()
+        raise ValueError(message or f"{args[0]} gagal.")
+    return result.stdout if binary else result.stdout.decode("utf-8", "replace")
 
 
-def validate(repo):
-    if Path(git(repo, "rev-parse", "--show-toplevel").strip()).resolve() != repo:
-        raise ValueError("Pilih folder utama repo Luna Board.")
-    for push in ((), ("--push",)):
-        url = git(repo, "remote", "get-url", *push, "origin").strip().lower().removesuffix(".git")
-        if url not in ORIGINS:
-            raise ValueError("Remote origin bukan Andrianns/luna-board.")
-    if git(repo, "branch", "--show-current").strip() != "main":
-        raise ValueError("Checkout branch main terlebih dahulu.")
+def git(repo, *args, **options):
+    return run(["git", "-C", str(repo), "-c", "core.autocrlf=false", *args], **options)
 
 
-def source_file(home, name):
-    primary = home / name
-    aliases = {"layouts/luna-board.json": "layouts/luna.json", "themes/luna-board.json": "themes/luna.json"}
-    return primary if primary.is_file() or name not in aliases else home / aliases[name]
+def is_text(name):
+    return Path(name).suffix in TEXT
 
 
-def portable_text(source, home, name):
-    if not source.exists():
-        return None
-    if source.is_symlink() or not source.resolve().is_relative_to(home) or not source.is_file():
-        raise ValueError(f"Path di luar sumber Luna: {name}")
-    text = source.read_text(encoding="utf-8-sig")
-    if name == "layouts/luna-board.json":
-        obj = json.loads(text)
-        obj.pop("cloned_from", None)
-        obj.pop("preview", None)
-        obj.update(title="Luna Board", theme="luna-board")
-        text = json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
-    return text
+def canon(name, data):
+    """The form two versions are compared in."""
+    if data is None or not is_text(name):
+        return data
+    text = data.decode("utf-8-sig").replace("\r\n", "\n").rstrip()
+    if name in ALIASES:
+        value = json.loads(text)
+        if name == LAYOUT:
+            for key in LOCAL_KEYS:
+                value.pop(key, None)
+        text = json.dumps(value, sort_keys=True)
+    return text.encode()
 
 
 def owned(name):
-    path = PurePosixPath(name)
-    if name in {"layouts/luna-board.json", "themes/luna-board.json"}:
+    if name in ALIASES:
         return True
-    return len(path.parts) >= 3 and path.parts[0] == "mods" and path.parts[1].startswith("luna-") and path.suffix in TEXT
+    parts = name.split("/")
+    return (len(parts) >= 3 and parts[0] == "mods" and parts[1].startswith("luna-")
+            and parts[1] not in SKIP_MODS and parts[-1] not in SKIP_FILES
+            and "__pycache__" not in parts and ".." not in parts
+            and Path(name).suffix in TEXT | BINARY)
 
 
-def source_files(repo, home, baseline):
-    names = {name for name in git(repo, "ls-files", "-z").split("\0") if owned(name)}
-    names |= set(baseline)
-    for folder in (home / "mods").glob("luna-*"):
-        if folder.is_symlink() or not folder.is_dir():
-            continue
-        names |= {file.relative_to(home).as_posix() for file in folder.rglob("*")
-                  if file.is_file() and owned(file.relative_to(home).as_posix())
-                  and file.name not in {"gpui-kit.d.ts", "herdr.d.ts", "jsconfig.json"}}
-    return {name: portable_text(source_file(home, name), home, name) for name in sorted(names)}
+def home_path(home, name):
+    primary = home / name
+    if name in ALIASES and not primary.is_file() and (home / ALIASES[name]).is_file():
+        return home / ALIASES[name]
+    return primary
 
 
-def baseline_file(home, repo):
-    repo_key = hashlib.sha256(str(repo).encode()).hexdigest()[:16]
-    return home / "data" / "luna-board-sync" / f"{repo_key}.json"
+def read(path):
+    return path.read_bytes() if path.is_file() else None
 
 
-def atomic_write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                     dir=path.parent, delete=False) as handle:
-        temp = Path(handle.name)
-        handle.write(text)
-    try:
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+def checkout(home):
+    repo = home / "data" / "luna-board-sync" / "checkout"
+    if not (repo / ".git").is_dir():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "-c", "core.autocrlf=false", "clone", "--quiet", ORIGIN, str(repo)], timeout=120)
+    # This clone belongs to the sync alone, so it simply follows GitHub.
+    git(repo, "fetch", "--quiet", "origin", "main")
+    git(repo, "checkout", "--quiet", "-f", "-B", "main", "FETCH_HEAD")
+    git(repo, "clean", "-fdq")
+    return repo
 
 
-def merge(repo, name, old, live, template):
-    if template == old or template == live:
-        return live
-    if old is None or live is None or template is None:
-        raise ValueError(f"Tinjau perubahan yang bertabrakan: {name}")
+def at_commit(repo, commit, name):
+    if not git(repo, "ls-tree", commit, "--", name).strip():
+        return None
+    return git(repo, "show", f"{commit}:{name}", binary=True)
+
+
+def base_of(repo, state, name, local):
+    """Return (known, canonical base). Without a saved state, search the history."""
+    if state:
+        return True, canon(name, at_commit(repo, state, name))
+    history = git(repo, "log", "--format=%H", "--", name).split()
+    if local is None or not history:
+        return True, None
+    for commit in history:
+        if canon(name, at_commit(repo, commit, name)) == local:
+            return True, local  # an older published version: just behind
+    return False, None
+
+
+def merged(repo, name, base_commit, local, remote):
+    if name in ALIASES or not is_text(name) or not base_commit or local is None or remote is None:
+        return None
+    base = at_commit(repo, base_commit, name)
+    if base is None:
+        return None
     with tempfile.TemporaryDirectory() as folder:
-        paths = [Path(folder) / part for part in ("template", "baseline", "live")]
-        for path, data in zip(paths, (template, old, live)):
-            path.write_text(data, encoding="utf-8", newline="\n")
-        patch = subprocess.run(["git", "-C", str(repo), "merge-file", "-p", *map(str, paths)],
-                               capture_output=True, encoding="utf-8", timeout=15)
-    if patch.returncode:
-        raise ValueError(f"Tinjau perubahan yang bertabrakan: {name}")
-    return patch.stdout
+        paths = [Path(folder) / part for part in ("local", "base", "remote")]
+        for path, data in zip(paths, (local, base, remote)):
+            path.write_bytes(data.replace(b"\r\n", b"\n"))
+        result = subprocess.run(["git", "merge-file", "-p", *map(str, paths)],
+                                capture_output=True, timeout=20)
+    return result.stdout if result.returncode == 0 else None
 
 
-def check_added_lines(patch, home):
-    for line in patch.splitlines():
-        if not line.startswith("+") or line.startswith("+++"):
+def plan(repo, home, state, prefer):
+    names = {n for n in git(repo, "ls-files", "-z").split("\0") if n and owned(n)}
+    if state:
+        names |= {n for n in git(repo, "ls-tree", "-r", "--name-only", "-z", state).split("\0") if n and owned(n)}
+    for folder in (home / "mods").glob("luna-*"):
+        names |= {f.relative_to(home).as_posix() for f in folder.rglob("*")
+                  if f.is_file() and owned(f.relative_to(home).as_posix())}
+    names |= set(ALIASES)
+
+    changes = []  # (name, direction, new content)
+    for name in sorted(names):
+        local = read(home_path(home, name))
+        remote = read(repo / name)
+        mine, theirs = canon(name, local), canon(name, remote)
+        if mine == theirs:
             continue
-        normalized = line.casefold().replace("\\", "/")
-        if (str(home).casefold().replace("\\", "/") in normalized or
-            re.search(r"(?:[a-z]:/users/[^/]+|/users/[^/]+|/home/[^/]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|"
-                      r"gh[pousr]_[a-z0-9]+|sk-[a-z0-9_-]{16,}|begin [a-z ]*private key)", normalized)):
-            raise ValueError("Perubahan berisi pola path pribadi, email, atau token. Tinjau file di repo secara manual.")
+        known, base = base_of(repo, state, name, mine)
+        if known and mine == base:
+            changes.append((name, "pull", remote))
+        elif known and theirs == base:
+            changes.append((name, "push", local))
+        elif (text := merged(repo, name, state, local, remote)) is not None:
+            changes.append((name, "merge", text))
+        elif prefer in ("remote", "local"):
+            changes.append((name, "pull" if prefer == "remote" else "push",
+                            remote if prefer == "remote" else local))
+        else:
+            changes.append((name, "conflict", None))
+    return changes
 
 
-def plan(repo, home, baseline):
-    if git(repo, "status", "--porcelain").strip():
-        raise ValueError("Repo masih punya perubahan lokal. Selesaikan perubahan itu sebelum sync.")
-    current = source_files(repo, home, baseline)
-    changes = {}
-    diff = []
-    for name, live in current.items():
-        old = baseline.get(name)
-        if live == old:
+def for_repo(name, data):
+    if data is None:
+        return None
+    if name == LAYOUT:
+        value = json.loads(data.decode("utf-8-sig"))
+        value.pop("cloned_from", None)
+        value.update(title="Luna Board", theme="luna-board", preview="layouts/luna-board.png")
+        return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+    return data.replace(b"\r\n", b"\n") if is_text(name) else data
+
+
+def for_home(name, data, current):
+    if data is None or name != LAYOUT or current is None:
+        return data
+    value = json.loads(data.decode("utf-8-sig"))
+    mine = json.loads(current.decode("utf-8-sig"))
+    for key in LOCAL_KEYS:
+        value.pop(key, None)
+        if key in mine:
+            value[key] = mine[key]
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def check_private(home, name, before, after):
+    """Refuse to publish a new line that carries a personal path, an email or a token."""
+    if after is None or not is_text(name):
+        return
+    old = set((before or b"").decode("utf-8-sig").splitlines())
+    own = str(home.parent.parent).casefold().replace("\\", "/")
+    for line in after.decode("utf-8-sig").splitlines():
+        if line in old:
             continue
-        path = repo / name
-        if path.is_symlink() or not path.resolve().is_relative_to(repo):
-            raise ValueError(f"Path template tidak aman: {name}")
-        before = path.read_text(encoding="utf-8-sig") if path.is_file() else None
-        after = merge(repo, name, old, live, before)
-        if after == before:
-            continue
-        patch = "".join(difflib.unified_diff((before or "").splitlines(True), (after or "").splitlines(True),
-                                            fromfile="a/" + name, tofile="b/" + name))
-        check_added_lines(patch, home)
-        changes[name] = after
-        diff.append(patch)
-    head = git(repo, "rev-parse", "HEAD").strip()
-    digest = hashlib.sha256(json.dumps([head, current, changes], sort_keys=True).encode()).hexdigest()
-    return current, changes, "".join(diff), digest
+        flat = line.casefold().replace("\\", "/")
+        if own in flat or re.search(
+                r"[a-z]:/+users/+[a-z0-9]|[\w.+-]+@[\w-]+\.[a-z]{2,}|gh[pousr]_[a-z0-9]{20}|sk-[a-z0-9_-]{20}", flat):
+            raise ValueError(f"{name}: ada path pribadi, email, atau token. Tidak dipush.")
 
 
-def push(repo):
+def write(path, data):
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".sync-tmp")
+    temp.write_bytes(data)
+    temp.replace(path)
+
+
+def apply_to_home(home, changes, check):
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = home / "data" / "luna-board-sync" / "backup" / stamp
+    saved = []
+    try:
+        for name, direction, data in changes:
+            if direction not in ("pull", "merge"):
+                continue
+            path = home_path(home, name)
+            current = read(path)
+            if current is not None:
+                write(backup / name, current)
+            saved.append((path, current))
+            write(path, for_home(name, data, current))
+        mods = sorted({n.split("/")[1] for n, d, _ in changes if d in ("pull", "merge") and n.startswith("mods/")})
+        for mod in mods:
+            if (home / "mods" / mod / "mod.json").is_file():
+                check(home / "mods" / mod)
+    except Exception:
+        for path, current in saved:
+            write(path, current)
+        raise
+
+
+def herdr_check(folder):
+    run(["herdr-app", "check", str(folder)], timeout=40)
+
+
+def publish(repo, home, changes):
+    outgoing = [(n, d, c) for n, d, c in changes if d in ("push", "merge")]
+    if not outgoing:
+        return
+    for name, _, data in outgoing:
+        new = for_repo(name, data)
+        check_private(home, name, read(repo / name), new)
+        write(repo / name, new)
+    git(repo, "add", "-A", "--", *[n for n, _, _ in outgoing])
+    if not git(repo, "status", "--porcelain").strip():
+        return
+    account = json.loads(run(["gh", "api", "user"], timeout=20))
+    login, uid = account["login"], account["id"]
+    git(repo, "-c", f"user.name={login}", "-c", f"user.email={uid}+{login}@users.noreply.github.com",
+        "commit", "--quiet", "-m", "Sync Luna Board")
     git(repo, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-        "push", "origin", "main")
+        "push", "--quiet", "origin", "main", timeout=60)
 
 
-def commit(repo):
-    account = subprocess.run(["gh", "api", "user"], capture_output=True, encoding="utf-8", timeout=10)
-    if account.returncode:
-        raise ValueError("Login GitHub CLI terlebih dahulu: gh auth login.")
-    user = json.loads(account.stdout)
-    name, uid = user["login"], user["id"]
-    git(repo, "-c", f"user.name={name}", "-c", f"user.email={uid}+{name}@users.noreply.github.com",
-        "commit", "-m", "Sync Luna Board layout")
+def sync(action, home, digest="", prefer="", check=herdr_check):
+    repo = checkout(home)
+    state_file = home / "data" / "luna-board-sync" / "state.json"
+    state = None
+    if state_file.is_file():
+        state = json.loads(state_file.read_text(encoding="utf-8")).get("commit")
+        if state and subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{state}^{{commit}}"],
+                                    capture_output=True, timeout=20).returncode:
+            state = None  # history was rewritten
+    changes = plan(repo, home, state, prefer)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    fingerprint = hashlib.sha256(json.dumps(
+        [head, [(n, d, hashlib.sha256(c or b"").hexdigest()) for n, d, c in changes]]).encode()).hexdigest()
+
+    def remember(commit):
+        write(state_file, json.dumps({"commit": commit}).encode())
+
+    if action == "preview":
+        if not changes:
+            remember(head)
+        return {"changes": [{"path": n, "direction": d} for n, d, _ in changes],
+                "digest": fingerprint, "commit": head[:7]}
+    if digest != fingerprint:
+        raise ValueError("Ada perubahan baru sejak dicek. Cek ulang dulu.")
+    if any(d == "conflict" for _, d, _ in changes):
+        raise ValueError("Pilih dulu versi untuk file yang bentrok.")
+    # Publish first: if that fails, this computer stays untouched.
+    publish(repo, home, changes)
+    apply_to_home(home, changes, check)
+    remember(git(repo, "rev-parse", "HEAD").strip())
+    return {"done": True, "pulled": sum(d in ("pull", "merge") for _, d, _ in changes),
+            "pushed": sum(d in ("push", "merge") for _, d, _ in changes)}
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["preview", "publish", "retry"])
-    parser.add_argument("repo", type=Path)
-    parser.add_argument("home", type=Path)
-    parser.add_argument("digest", nargs="?")
-    args = parser.parse_args()
-    repo, home = args.repo.resolve(), args.home.resolve()
-    validate(repo)
-    manifest = baseline_file(home, repo)
-    pending_file = manifest.with_suffix(".pending")
-    if args.action == "retry":
-        if git(repo, "status", "--porcelain").strip():
-            raise ValueError("Repo berubah setelah commit. Tinjau dahulu sebelum push.")
-        if not pending_file.is_file() or pending_file.read_text(encoding="utf-8").strip() != args.digest:
-            raise ValueError("Tidak ada commit sync yang menunggu untuk dipush.")
-        if git(repo, "rev-parse", "HEAD").strip() != args.digest:
-            raise ValueError("Commit berubah. Tinjau sync lagi.")
-        try:
-            push(repo)
-        except (ValueError, subprocess.TimeoutExpired) as error:
-            return {"pending": args.digest, "error": str(error)}
-        pending_file.unlink(missing_ok=True)
-        return {"published": args.digest[:7]}
-    if pending_file.is_file():
-        return {"pending": pending_file.read_text(encoding="utf-8").strip()}
-    if not manifest.exists():
-        if args.action != "preview":
-            raise ValueError("Buat titik awal sync dulu.")
-        current = source_files(repo, home, {})
-        atomic_write(manifest, json.dumps(current, ensure_ascii=False))
-        return {"initialized": True}
-
-    baseline = json.loads(manifest.read_text(encoding="utf-8"))
-    current, changes, diff, digest = plan(repo, home, baseline)
-    if args.action == "preview":
-        return {"paths": list(changes), "diff": diff[:18000], "truncated": len(diff) > 18000, "digest": digest}
-    if args.digest != digest or not changes or len(diff) > 18000:
-        raise ValueError("Perubahan tidak sama dengan preview atau terlalu besar. Tinjau ulang sebelum push.")
-    account = subprocess.run(["gh", "auth", "status"], capture_output=True, encoding="utf-8", timeout=10)
-    if account.returncode:
-        raise ValueError("Login GitHub CLI terlebih dahulu: gh auth login.")
-    for name, text in changes.items():
-        destination = repo / name
-        if text is None:
-            destination.unlink()
-        else:
-            atomic_write(destination, text)
-    git(repo, "add", "--", *changes)
-    git(repo, "diff", "--cached", "--check")
-    commit(repo)
-    new_head = git(repo, "rev-parse", "HEAD").strip()
-    atomic_write(manifest, json.dumps(current, ensure_ascii=False))
-    atomic_write(pending_file, new_head + "\n")
-    try:
-        push(repo)
-    except (ValueError, subprocess.TimeoutExpired) as error:
-        return {"pending": new_head, "error": str(error)}
-    pending_file.unlink(missing_ok=True)
-    return {"published": new_head[:7]}
+    action, home = sys.argv[1], Path(sys.argv[2]).resolve()
+    if action not in ("preview", "apply"):
+        raise ValueError("Aksi tidak dikenal.")
+    digest = sys.argv[3] if len(sys.argv) > 3 else ""
+    prefer = sys.argv[4] if len(sys.argv) > 4 else ""
+    return sync(action, home, digest, prefer)
 
 
 if __name__ == "__main__":
     try:
         print(json.dumps(main()))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(json.dumps({"error": str(error)}))
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        print(json.dumps({"error": str(error)[:600]}))
