@@ -149,6 +149,25 @@
               ]
             },
             {
+              "id": "reviewer-panel",
+              "type": "column",
+              "hidden": true,
+              "size": {
+                "px": 434
+              },
+              "min": 340,
+              "max": 900,
+              "children": [
+                {
+                  "id": "reviewer",
+                  "type": "block",
+                  "content": {
+                    "mod": "luna-reviewer"
+                  }
+                }
+              ]
+            },
+            {
               "id": "skillshare-panel",
               "type": "column",
               "hidden": true,

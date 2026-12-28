@@ -214,17 +214,18 @@ export default class LunaExplorer extends View {
     const parentId = sessionTab(space)?.id;
     if (!space || !parentId || this.openingCodexMonitor) return;
     const existing = shared("luna.codex-monitor-tabs") ?? {};
+    const name = worker.name.replace(/^\/root\//, "") || worker.name;
     const tab = space.tabs.find((entry) =>
       existing[entry.id]?.key === session.key && existing[entry.id]?.workerId === worker.id);
     if (tab) {
-      if (tab.name !== worker.name) run("tab.rename", { id: tab.id, name: worker.name });
+      if (tab.name !== name) run("tab.rename", { id: tab.id, name });
       run("tab.select", { id: tab.id });
       return;
     }
     this.openingCodexMonitor = true;
     cx.spawn(async (cx) => {
       try {
-        const args = { space: space.id, name: worker.name, mod: "luna-codex-worker", focus: false,
+        const args = { space: space.id, name, mod: "luna-codex-worker", focus: false,
           props: { terminal: session.terminal, parentTab: parentId, workerId: worker.id, name: worker.name } };
         const result = await exec("herdr-app", ["do", "tab.new", JSON.stringify(args)], { timeout: 4000 });
         if (result.code !== 0) throw new Error("Unable to open worker tab");

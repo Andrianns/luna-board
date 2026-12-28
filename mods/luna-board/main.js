@@ -3,19 +3,27 @@
 //  - Agent card: name, provider, account name/email/plan.
 //  - Usage: Kiro = "session N credits" read from each terminal's screen (hc read);
 //           Codex = newest rate_limits in ~/.codex/sessions (5h and weekly windows).
-//  - Workers: count / 20 meter and the list; clicking one shows its detail card.
+//  - Workers: count / 20 meter.
+//  - Reviewer: Confluence review totals and reviewer breakdown.
 //
 // Reads Codex account metadata and usage from CODEX_HOME (default: ~/.codex).
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, exec, hc, appHome, window, checking, shared, setShared, openOverlay } from "herdr";
-import { MAX_WORKERS, STATUS, activeSpace, sessionTab, workersOf, tabStatus, leadPane, providerOf, workerSession } from "./luna.js";
+import { theme, run, exec, hc, appHome, window, layout, checking, shared, nextCommand, openOverlay } from "herdr";
+import { MAX_WORKERS, STATUS, activeSpace, sessionTab, workersOf, tabStatus, leadPane, providerOf } from "./luna.js";
 import { pythonCommand, readKiroQuota } from "./quota.js";
 
 const MONO = "IBM Plex Mono";
 const ACCOUNT_EVERY = 300_000;
 const USAGE_EVERY = 60_000;
+const CONFLUENCE_EVERY = 180_000;
+const READY_CACHE_MAX_AGE = 15 * 60_000;
+
+function boardVisible(node) {
+  if (!node || node.hidden) return false;
+  return node.id === "board" || (node.children ?? []).some(boardVisible);
+}
 
 function clockScene(hour) {
   if (hour < 5 || hour >= 19) return { art: "night", sky: "#191c2c" };
@@ -59,9 +67,18 @@ export default class LunaBoard extends View {
     try { this.quota = JSON.parse(localStorage.getItem("kiro.quota") ?? "null"); } catch { /* ignore */ }
     if (checking()) return;
     this.refresh(cx, true);
+    this.loadConfluenceTasks(cx);
+    cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() === "review-summary") this.openReviewSummary();
+      }
+    });
     cx.timer.every(1000, (cx) => { if (window()?.visible) cx.notify(); });
     cx.timer.every(USAGE_EVERY, (cx) => this.refresh(cx, false));
     cx.timer.every(ACCOUNT_EVERY, (cx) => { this.account = {}; this.refresh(cx, true); });
+    cx.timer.every(CONFLUENCE_EVERY, (cx) => {
+      if (window()?.visible && boardVisible(layout())) this.loadConfluenceTasks(cx);
+    });
   }
 
   refresh(cx, force) {
@@ -273,7 +290,7 @@ export default class LunaBoard extends View {
       .child(div().text_size(10).text_color(t.dim).child("from each terminal's \"session N credits\" line"));
   }
 
-  meter(t, count, provider) {
+  meter(t, count) {
     const cells = [];
     for (let i = 0; i < MAX_WORKERS; i++) cells.push(div().flex_1().h(9).bg(i < count ? t.accent : t.raised));
     return this.card(t)
@@ -284,90 +301,75 @@ export default class LunaBoard extends View {
       .child(h_flex().gap(2).children(cells));
   }
 
-  workerList(t, space, selectedId) {
-    const workers = workersOf(space);
-    if (!workers.length) return this.card(t)
-      .child(div().text_size(11.5).text_color(t.dim).child("No native subagents reported for this session."));
-
-    const codex = providerOf(space).id === "codex";
-    const grid = v_flex().gap(8);
-    for (let index = 0; index < workers.length; index += 2) {
-      const row = h_flex().gap(8);
-      for (const tab of workers.slice(index, index + 2)) {
-        row.child(this.workerTile(t, tab, tab.id === selectedId, codex));
-      }
-      if (index + 1 === workers.length) row.child(div().flex_1().min_w(0));
-      grid.child(row);
-    }
-    return grid;
-  }
-
-  workerTile(t, worker, selected, codex) {
-    const label = codex ? worker.name.replace(/^\/root\//, "") : worker.name;
-    return v_flex().id(`luna-board-w-${worker.id}`).flex_1().min_w(0).gap(8).p(9)
-      .bg(selected ? t.selected : t.surface).border(1).border_color(selected ? t.accent : t.border)
-      .cursor_pointer().hover((s) => s.bg(selected ? t.selected : t.hover))
-      .tooltip(worker.name)
-      .on_click((_e, cx) => { setShared("luna.worker", worker.id); cx.notify(); })
-      .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(label))
-      .child(h_flex().child(this.status(t, worker.status)));
-  }
-
-  refreshWorkerActivity(cx, session, worker) {
-    const key = `${session.key}/${worker.id}/${worker.status}`;
-    const now = Date.now();
-    if (this.activity?.key === key &&
-        (this.activity.pending || (this.activity.loaded && worker.status === "done") || now - this.activity.started < 3000)) return;
-    const previous = this.activity?.worker === worker.id ? this.activity.items : null;
-    const current = { key, worker: worker.id, items: previous, started: now, pending: true, loaded: false };
-    this.activity = current;
+  loadConfluenceTasks(cx) {
+    if (this.confluenceLoading) return;
+    this.confluenceLoading = true;
+    this.confluenceError = null;
     cx.spawn(async (cx) => {
       try {
-        const script = appHome() + "/mods/luna-explorer/codex_workers.py";
-        const result = await exec(pythonCommand(), ["-B", script, "--activity", session.terminal, worker.id], { timeout: 4000 });
-        if (result.code === 0) {
-          const items = JSON.parse(result.stdout);
-          if (Array.isArray(items)) {
-            current.items = items;
-            current.loaded = true;
-          }
+        const root = appHome();
+        const args = ["-B", root + "/mods/luna-board/confluence_tasks.py", root];
+        const result = await exec(pythonCommand(), args, { timeout: 45000 });
+        if (result.code !== 0) throw new Error("MCP Confluence belum bisa dijalankan.");
+        const report = JSON.parse(result.stdout);
+        if (report.error) throw new Error(report.error);
+        if (!Number.isInteger(report.total)) {
+          throw new Error("Ringkasan Confluence tidak valid.");
         }
-      } catch { /* Keep the last available activity. */ }
-      finally {
-        current.pending = false;
-        if (this.activity === current) cx.notify();
+        this.reviewDashboard = report;
+      } catch (failure) {
+        this.confluenceError = failure.message;
+      } finally {
+        this.confluenceLoading = false;
+        cx.notify();
       }
     });
   }
 
-  workerActivity(t, worker) {
-    const current = this.activity?.worker === worker.id ? this.activity : null;
-    const items = current?.items;
-    const pane = v_flex().gap(7).min_w(0)
-      .child(div().h(1).bg(t.border))
-      .child(this.label(t, "ACTIVITY"));
-    if (!items?.length) return pane.child(div().text_size(11.5).text_color(t.dim)
-      .child(current?.pending ? "Reading activity…" : "No activity recorded yet."));
-    return pane.children(items.map((item) =>
-      v_flex().min_w(0).gap(4).px(8).py(6).bg(t.background)
-        .child(h_flex().justify_between()
-          .child(this.label(t, item.label))
-          .when(Boolean(item.status), (el) => el.child(this.label(t, item.status))))
-        .child(div().min_w(0).text_size(11.5).text_color(t.foreground).child(item.text))));
+  reviewStat(t, label, count, description, color) {
+    return this.offsetFrame(t, this.card(t).min_w(0).border_color(t.accent)
+      .child(div().font_semibold().text_size(11).text_color(t.foreground).child(label))
+      .child(div().text_size(25).font_semibold().text_color(color).child(count == null ? "—" : String(count)))
+      .child(div().text_size(10.5).text_color(t.muted).child(description)), true);
   }
 
-  workerDetail(t, space, worker, provider) {
-    return this.card(t)
-      .child(h_flex().items_center().gap(8)
-        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(worker.name))
-        .child(this.status(t, worker.status)))
-      .child(div().h(1).bg(t.border))
-      .child(this.row(t, "provider", provider.name))
-      .child(this.row(t, "parent", sessionTab(space)?.name ?? space.name))
-      .when(Boolean(worker.since), (el) => el.child(this.row(t, "started", `${ago(Date.now() - worker.since)} ago`)))
-      .when(provider.id === "codex", (el) => el.child(this.workerActivity(t, worker)))
-      .child(h_flex().pt(2)
-        .child(this.action(t, `luna-back-${worker.id}`, "BACK TO LIST", () => setShared("luna.worker", null))));
+  openReviewSummary() {
+    openOverlay({ mod: "luna-review-summary", kind: "dialog", modal: true, frame: "none", width: 0.90, height: 0.86 });
+  }
+
+  reviewerSummary(t) {
+    const report = this.reviewDashboard;
+    const saved = shared("luna.review-summary.counts");
+    const fresh = saved?.coverage && Number.isInteger(saved.ready) &&
+      Date.now() - saved.checkedAt <= READY_CACHE_MAX_AGE;
+    const quick = report?.readyCoverage && Number.isInteger(report.ready);
+    const chosen = quick && (report.readyCoverage.complete || !fresh) ?
+      { ready: report.ready, coverage: report.readyCoverage } : fresh ? saved : null;
+    const readyDetail = !chosen ? "Verifikasi di Summary" : chosen.coverage.complete ? "Hasil BE dan ceklis kosong" :
+      chosen.coverage.scannedPages + "/" + chosen.coverage.totalPages + " kandidat terverifikasi";
+    const summary = this.offsetFrame(t, this.card(t).min_w(0).border_color(t.accent)
+      .child(div().font_semibold().text_size(11).text_color(t.foreground).child("Summary"))
+      .child(div().text_size(19).font_semibold().text_color(t.accent)
+        .child(report ? report.checked + "/" + report.totalChecks : "—"))
+      .child(div().text_size(10.5).text_color(t.muted).child(report ? "Ceklis saya · " + report.inProgress + " parsial" : "Ceklis saya"))
+      .child(h_flex().child(this.action(t, "luna-review-summary-details", "PIC & anomali", () =>
+        this.openReviewSummary()))), true);
+
+    return v_flex().flex_none().mt(5).pt(10).gap(10).border_t(1).border_color(t.border)
+      .child(h_flex().justify_between().items_center().gap(6)
+        .child(this.label(t, "RINGKASAN REVIEWER"))
+        .child(this.action(t, "luna-board-open-reviewer", "Buka Reviewer →", () => {
+          run("layout.show", { id: "reviewer-panel" });
+          run("layout.hide", { id: "panel" });
+        })))
+      .when(this.confluenceLoading && !report, (el) => el.child(div().text_size(11).text_color(t.dim).child("Memuat Confluence…")))
+      .when(Boolean(this.confluenceError), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.confluenceError)))
+      .child(h_flex().items_stretch().gap(10)
+        .child(summary)
+        .child(this.reviewStat(t, "Total Review", report?.total, "Semua review saya", t.foreground)))
+      .child(h_flex().items_stretch().gap(10)
+        .child(this.reviewStat(t, "Done Review", report?.done, "Ceklis saya lengkap", t.accent))
+        .child(this.reviewStat(t, "Ready to Review", chosen?.ready, readyDetail, t.working)));
   }
 
   action(t, id, text, fn) {
@@ -382,10 +384,6 @@ export default class LunaBoard extends View {
     if (!space) return v_flex().size_full().bg(t.canvas).font_family(MONO).p(14).child(div().text_color(t.dim).child("No agent selected."));
     const provider = providerOf(space);
     const workers = workersOf(space);
-    const picked = shared("luna.worker");
-    const selected = workers.find((x) => x.id === picked) ?? null;
-    const session = workerSession(space);
-    if (!checking() && selected && session?.provider === "codex") this.refreshWorkerActivity(cx, session, selected);
 
     // Load this agent's account the first time it is shown.
     if (!checking() && !this.account[provider.id]) this.loadAccount(cx, provider.id);
@@ -399,7 +397,12 @@ export default class LunaBoard extends View {
         .child(h_flex().flex_none().items_center().gap(5)
           .child(div().id("luna-board-refresh").size(26).flex().items_center().justify_center()
             .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Refresh")
-            .on_click((_e, cx) => { this.account = {}; this.quotaAt = 0; this.refresh(cx, true); })
+            .on_click((_e, cx) => {
+              this.account = {};
+              this.quotaAt = 0;
+              this.refresh(cx, true);
+              this.loadConfluenceTasks(cx);
+            })
             .child(svg("mods/luna-board/refresh.svg").size(14)))
           .child(this.offsetFrame(t,
             this.action(t, "luna-board-sync", "Sync to Luna Board", () =>
@@ -409,11 +412,8 @@ export default class LunaBoard extends View {
         .child(v_flex().flex_none().gap(10)
           .child(this.offsetFrame(t, this.overviewCard(t, space, provider)))
           .child(h_flex().items_stretch().gap(10)
-            .child(v_flex().flex_1().min_w(0).child(this.offsetFrame(t, this.meter(t, workers.filter((worker) => worker.status === "working").length, provider), true)))
+            .child(v_flex().flex_1().min_w(0).child(this.offsetFrame(t, this.meter(t, workers.filter((worker) => worker.status === "working").length), true)))
             .child(v_flex().flex_1().min_w(0).child(this.offsetFrame(t, this.usageCard(t, space, provider), true)))))
-        .child(v_flex().flex_none().mt(5).pt(10).gap(10).border_t(1).border_color(t.border)
-          .child(this.label(t, "WORKER LIST"))
-          .when(Boolean(selected), (el) => el.child(this.offsetFrame(t, this.workerDetail(t, space, selected, provider))))
-          .child(this.workerList(t, space, selected?.id))));
+        .child(this.reviewerSummary(t)));
   }
 }

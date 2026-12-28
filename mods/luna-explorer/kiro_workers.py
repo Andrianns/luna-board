@@ -9,6 +9,7 @@ import ctypes
 from ctypes import wintypes
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 SESSIONS = Path.home() / ".kiro" / "sessions" / "cli"
@@ -24,6 +25,10 @@ class Entry(ctypes.Structure):
 
 
 def parents():
+    """Map every process id to its parent id."""
+    if sys.platform != "win32":
+        out = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+        return dict(tuple(map(int, line.split())) for line in out.splitlines())
     kernel = ctypes.WinDLL("kernel32")
     kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]

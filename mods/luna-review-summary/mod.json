@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Ringkasan Reviewer",
+  "overlay": { "width": 1080, "height": 720 },
+  "palette": [
+    {
+      "title": "Buka Ringkasan Reviewer",
+      "command": "luna-board.review-summary",
+      "words": "Confluence monitoring PIC anomali"
+    }
+  ]
+}

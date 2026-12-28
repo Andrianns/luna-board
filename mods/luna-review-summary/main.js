@@ -1,0 +1,181 @@
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, Input, InputState, Popup } from "gpui-base";
+import { appHome, checking, closeOverlay, exec, props, setShared, theme, window } from "herdr";
+import { monitoringFilters, renderMonitoring } from "./monitoring.js";
+
+const COUNTS_KEY = "luna.review-summary.counts";
+const REFRESH_INTERVAL = 5 * 60 * 1000;
+const ENTRANCE_MOTION = { duration: 480, easing: "ease-out" };
+const EMPTY_FILTERS = { query: "", role: "", pic: "", status: "", evidence: "", page: 0 };
+const SELECTORS = [
+  ["role", "Role", "Semua role", "roles"],
+  ["pic", "PIC", "Semua PIC", "pics"],
+  ["status", "Status", "Semua status", "statuses"],
+  ["evidence", "Hasil BE", "Semua kondisi", "evidence"],
+];
+
+function action(t, id, label, fn, { active = false, disabled = false } = {}) {
+  return div().id(id).min_h(28).px(10).flex().items_center().flex_none().rounded(7).border(1)
+    .border_color(active ? t.accent : t.border).bg(active ? t.accent : t.surface)
+    .font_semibold().text_color(disabled ? t.dim : active ? t.accent_foreground : t.foreground)
+    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.border_color(t.accent)).on_click(fn))
+    .child(label);
+}
+
+function inputBox(t, state) {
+  return div().min_w(0).px(8).rounded(7).border(1).border_color(t.border).bg(t.surface)
+    .child(Input.new(state).h(28).w_full());
+}
+
+function utcLocalTime(epoch) {
+  return new Date(epoch).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+}
+
+export default class LunaReviewSummary extends View {
+  init(_props, cx) {
+    this.entered = checking();
+    this.filters = { ...EMPTY_FILTERS };
+    this.query = InputState.new({ placeholder: "Cari halaman atau NCM…" });
+    this.findPic = InputState.new({ placeholder: "Cari nama PIC…" });
+    this.query.on("change", (_e, ctx) => this.setFilter(ctx, "query", this.query.value()));
+    this.findPic.on("change", (_e, ctx) => ctx.notify());
+    if (!checking()) {
+      this.refresh(cx);
+      cx.timer.every(REFRESH_INTERVAL, (ctx) => this.refresh(ctx));
+    }
+  }
+
+  enter(cx) {
+    if (this.entered || this.enterQueued) return;
+    this.enterQueued = true;
+    // Let GPUI paint the initial values before setting the two native targets.
+    cx.timer.after(24, (ctx) => {
+      this.entered = true;
+      ctx.notify();
+    });
+  }
+
+  refresh(cx) {
+    if (this.loading) return;
+    this.loading = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (ctx) => {
+      try {
+        const root = appHome();
+        const python = window()?.platform === "windows" ? "python" : "python3";
+        const result = await exec(python, ["-B", root + "/mods/luna-board/confluence_tasks.py", root, "--details"],
+          { timeout: 125000 });
+        if (result.code !== 0) throw new Error("MCP Confluence tidak bisa dijalankan.");
+        const report = JSON.parse(result.stdout);
+        if (report.error) throw new Error(report.error);
+        if (!Number.isInteger(report.total) || !report.details) throw new Error("Ringkasan Confluence tidak valid.");
+        this.report = report;
+        this.checkedAt = Date.now();
+        const { ready, readyCandidates, readyVerified } = report.details.statusCounts ?? {};
+        const coverage = Number.isInteger(readyCandidates) && Number.isInteger(readyVerified) ? {
+          complete: readyVerified === readyCandidates,
+          scannedPages: readyVerified,
+          totalPages: readyCandidates,
+          scope: "Kandidat Ready yang ditugaskan ke saya",
+        } : null;
+        setShared(COUNTS_KEY, {
+          ready: coverage && Number.isInteger(ready) ? ready : null,
+          checkedAt: this.checkedAt,
+          coverage,
+        });
+      } catch (failure) {
+        this.error = failure.message;
+      } finally {
+        this.loading = false;
+        ctx.notify();
+      }
+    });
+  }
+
+  setFilter(cx, key, value) {
+    this.filters = { ...this.filters, [key]: value, page: 0 };
+    this.openFilter = null;
+    cx.notify();
+  }
+
+  resetFilters(cx) {
+    this.filters = { ...EMPTY_FILTERS };
+    this.openFilter = null;
+    this.query.set_value("");
+    this.findPic.set_value("");
+    cx.notify();
+  }
+
+  open(cx, url) {
+    if (typeof url !== "string" || !/^https?:\/\/[^\s]+$/i.test(url)) return;
+    cx.spawn(async (ctx) => {
+      try {
+        const platform = window()?.platform;
+        const result = platform === "windows" ? await exec("rundll32.exe", ["url.dll,FileProtocolHandler", url])
+          : await exec(platform === "macos" ? "open" : "xdg-open", [url]);
+        if (result.code !== 0) throw new Error();
+      } catch {
+        this.error = "Tautan Confluence tidak bisa dibuka.";
+        ctx.notify();
+      }
+    });
+  }
+
+  filter(t, key, label, all, options) {
+    const selected = this.filters[key];
+    const open = this.openFilter === key;
+    const valueLabel = options.find((option) => option.value === selected)?.label ?? all;
+    const trigger = action(t, "review-summary-filter-" + key, label + ": " + valueLabel + " ▾", (_e, cx) => {
+      this.openFilter = this.openFilter === key ? null : key;
+      if (key === "pic") this.findPic.set_value("");
+      cx.notify();
+    }, { active: Boolean(selected) });
+    if (!open) return trigger;
+
+    const search = key === "pic" ? this.findPic.value().trim().toLocaleLowerCase() : "";
+    const matching = options.filter((item) => item.value && item.label.toLocaleLowerCase().includes(search));
+    const entries = [{ value: "", label: all }, ...matching.slice(0, 50)];
+    return Popup.new("review-summary-options-" + key, trigger).anchor("bottom_left")
+      .content(v_flex().w(key === "pic" ? 250 : 210).max_h(290).rounded(9).border(1).border_color(t.accent)
+        .bg(t.surface).p(6).gap(5)
+        .when(key === "pic", (el) => el.child(inputBox(t, this.findPic)))
+        .child(v_flex().id("review-summary-option-list-" + key).min_h(0).gap(2).overflow_y_scrollbar()
+          .children(entries.map((entry, index) => action(t, "review-summary-" + key + "-option-" + index,
+            entry.label, (_e, cx) => this.setFilter(cx, key, entry.value), { active: entry.value === selected }))))
+        .when(matching.length > 50, (el) => el.child(div().text_color(t.dim).child("Persempit pencarian nama PIC."))));
+  }
+
+  render() {
+    const t = theme();
+    const report = this.report;
+    const options = report ? monitoringFilters(report) : {};
+    const filtered = SELECTORS.some(([key]) => Boolean(this.filters[key])) || Boolean(this.filters.query);
+    return v_flex().id("review-summary-surface").size_full().min_h(0).relative()
+      .top(this.entered ? 0 : 44).opacity(this.entered ? 1 : 0.08)
+      .transition("top", ENTRANCE_MOTION).transition("opacity", ENTRANCE_MOTION)
+      .on_size_change((size, cx) => { if (size.width > 0 && size.height > 0) this.enter(cx); })
+      .rounded(14).overflow_hidden().border(1).border_color(t.accent).bg(t.canvas ?? t.background)
+      .text_color(t.foreground).font_family("IBM Plex Mono").text_size(12)
+      .child(h_flex().justify_between().items_center().gap(10).px(18).py(12).border_b(1).border_color(t.border)
+        .child(v_flex().min_w(0).flex_1().gap(2)
+          .child(div().font_semibold().text_size(17).child("Ringkasan Reviewer"))
+          .child(div().text_color(t.muted).text_size(10.5).child(
+            this.loading ? "Memeriksa Confluence…" : this.checkedAt ? "Confluence · Diperbarui " + utcLocalTime(this.checkedAt) : "Confluence")))
+        .child(h_flex().gap(6)
+          .child(action(t, "review-summary-refresh", "Muat ulang", (_e, cx) => this.refresh(cx), { disabled: this.loading }))
+          .child(action(t, "review-summary-close", "Tutup", () => closeOverlay(props()?.overlay)))))
+      .when(Boolean(this.error), (el) => el.child(div().px(18).py(8).text_color(t.blocked).child(this.error)))
+      .when(Boolean(report), (el) => el.child(h_flex().px(18).py(10).gap(8).flex_wrap().items_center().border_b(1).border_color(t.border)
+        .child(div().min_w(180).flex_1().child(inputBox(t, this.query)))
+        .children(SELECTORS.map(([key, label, all, group]) => this.filter(t, key, label, all, options[group] ?? [])))
+        .when(filtered, (row) => row.child(action(t, "review-summary-reset", "Reset", (_e, cx) => this.resetFilters(cx))))))
+      .child(v_flex().id("review-summary-body").min_h(0).flex_1().overflow_y_scrollbar()
+        .child(v_flex().p(18).gap(12)
+          .when(Boolean(report), (el) => el.child(renderMonitoring(t, report, this.filters, {
+            open: (cx, url) => this.open(cx, url),
+            changePage: (cx, page) => { this.filters = { ...this.filters, page }; cx.notify(); },
+          })))
+          .when(!report && this.loading, (el) => el.child(div().text_color(t.muted).child("Memuat ceklis, PIC, dan hasil review BE dari Confluence.")))));
+  }
+}
