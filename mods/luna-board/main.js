@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, exec, hc, appHome, window, layout, checking, shared, nextCommand, openOverlay } from "herdr";
+import { theme, run, exec, hc, appHome, window, layout, checking, shared, setShared, nextCommand, openOverlay } from "herdr";
 import { MAX_WORKERS, STATUS, activeSpace, sessionTab, workersOf, tabStatus, leadPane, providerOf } from "./luna.js";
 import { pythonCommand, readKiroQuota } from "./quota.js";
 
@@ -19,6 +19,7 @@ const ACCOUNT_EVERY = 300_000;
 const USAGE_EVERY = 60_000;
 const CONFLUENCE_EVERY = 180_000;
 const READY_CACHE_MAX_AGE = 15 * 60_000;
+const READY_KEY = "luna.review-summary.counts";
 
 function boardVisible(node) {
   if (!node || node.hidden) return false;
@@ -68,6 +69,7 @@ export default class LunaBoard extends View {
     if (checking()) return;
     this.refresh(cx, true);
     this.loadConfluenceTasks(cx);
+    this.warmReady(cx);
     cx.spawn(async () => {
       for (;;) {
         if (await nextCommand() === "review-summary") this.openReviewSummary();
@@ -77,7 +79,10 @@ export default class LunaBoard extends View {
     cx.timer.every(USAGE_EVERY, (cx) => this.refresh(cx, false));
     cx.timer.every(ACCOUNT_EVERY, (cx) => { this.account = {}; this.refresh(cx, true); });
     cx.timer.every(CONFLUENCE_EVERY, (cx) => {
-      if (window()?.visible && boardVisible(layout())) this.loadConfluenceTasks(cx);
+      if (window()?.visible && boardVisible(layout())) {
+        this.loadConfluenceTasks(cx);
+        this.warmReady(cx);
+      }
     });
   }
 
@@ -326,6 +331,26 @@ export default class LunaBoard extends View {
     });
   }
 
+  warmReady(cx) {
+    const previous = shared(READY_KEY);
+    const last = Math.max(this.readyAttempt ?? 0, previous?.coverage ? previous.checkedAt : 0);
+    if (Date.now() - last <= READY_CACHE_MAX_AGE) return;
+    this.readyAttempt = Date.now();
+    cx.spawn(async (cx) => {
+      try {
+        const root = appHome();
+        const result = await exec(pythonCommand(), ["-B", root + "/mods/luna-board/confluence_tasks.py", root, "--warm-details"],
+          { timeout: 125000 });
+        if (result.code !== 0) return;
+        const snapshot = JSON.parse(result.stdout);
+        if (snapshot.coverage && snapshot.checkedAt > (shared(READY_KEY)?.checkedAt ?? 0)) {
+          setShared(READY_KEY, snapshot);
+        }
+      } catch { /* Keep the last verified count on a failed background refresh. */ }
+      cx.notify();
+    });
+  }
+
   reviewStat(t, label, count, description, color) {
     return this.offsetFrame(t, this.card(t).min_w(0).border_color(t.accent)
       .child(div().font_semibold().text_size(11).text_color(t.foreground).child(label))
@@ -339,7 +364,7 @@ export default class LunaBoard extends View {
 
   reviewerSummary(t) {
     const report = this.reviewDashboard;
-    const saved = shared("luna.review-summary.counts");
+    const saved = shared(READY_KEY);
     const fresh = saved?.coverage && Number.isInteger(saved.ready) &&
       Date.now() - saved.checkedAt <= READY_CACHE_MAX_AGE;
     const quick = report?.readyCoverage && Number.isInteger(report.ready);

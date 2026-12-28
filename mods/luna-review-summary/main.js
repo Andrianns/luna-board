@@ -55,7 +55,7 @@ export default class LunaReviewSummary extends View {
     });
   }
 
-  refresh(cx) {
+  refresh(cx, force = false) {
     if (this.loading) return;
     this.loading = true;
     this.error = null;
@@ -64,26 +64,16 @@ export default class LunaReviewSummary extends View {
       try {
         const root = appHome();
         const python = window()?.platform === "windows" ? "python" : "python3";
-        const result = await exec(python, ["-B", root + "/mods/luna-board/confluence_tasks.py", root, "--details"],
-          { timeout: 125000 });
+        const args = ["-B", root + "/mods/luna-board/confluence_tasks.py", root, "--details"];
+        if (force) args.push("--refresh");
+        const result = await exec(python, args, { timeout: 125000 });
         if (result.code !== 0) throw new Error("MCP Confluence tidak bisa dijalankan.");
         const report = JSON.parse(result.stdout);
         if (report.error) throw new Error(report.error);
         if (!Number.isInteger(report.total) || !report.details) throw new Error("Ringkasan Confluence tidak valid.");
         this.report = report;
-        this.checkedAt = Date.now();
-        const { ready, readyCandidates, readyVerified } = report.details.statusCounts ?? {};
-        const coverage = Number.isInteger(readyCandidates) && Number.isInteger(readyVerified) ? {
-          complete: readyVerified === readyCandidates,
-          scannedPages: readyVerified,
-          totalPages: readyCandidates,
-          scope: "Kandidat Ready yang ditugaskan ke saya",
-        } : null;
-        setShared(COUNTS_KEY, {
-          ready: coverage && Number.isInteger(ready) ? ready : null,
-          checkedAt: this.checkedAt,
-          coverage,
-        });
+        this.checkedAt = report.checkedAt;
+        if (report.readySnapshot?.coverage) setShared(COUNTS_KEY, report.readySnapshot);
       } catch (failure) {
         this.error = failure.message;
       } finally {
@@ -163,7 +153,7 @@ export default class LunaReviewSummary extends View {
           .child(div().text_color(t.muted).text_size(10.5).child(
             this.loading ? "Memeriksa Confluence…" : this.checkedAt ? "Confluence · Diperbarui " + utcLocalTime(this.checkedAt) : "Confluence")))
         .child(h_flex().gap(6)
-          .child(action(t, "review-summary-refresh", "Muat ulang", (_e, cx) => this.refresh(cx), { disabled: this.loading }))
+          .child(action(t, "review-summary-refresh", "Muat ulang", (_e, cx) => this.refresh(cx, true), { disabled: this.loading }))
           .child(action(t, "review-summary-close", "Tutup", () => closeOverlay(props()?.overlay)))))
       .when(Boolean(this.error), (el) => el.child(div().px(18).py(8).text_color(t.blocked).child(this.error)))
       .when(Boolean(report), (el) => el.child(h_flex().px(18).py(10).gap(8).flex_wrap().items_center().border_b(1).border_color(t.border)

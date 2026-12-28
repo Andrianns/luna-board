@@ -6,9 +6,11 @@ from queue import Empty, Queue
 import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 import time
 import tomllib
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 SERVER = "mcp_confulence_bri"
@@ -112,9 +114,52 @@ def call(app_home, include_details=False):
     return data
 
 
+def summary(app_home, include_details, refresh):
+    if not include_details:
+        return call(app_home)
+    profile = sha256(str(app_home.resolve()).encode()).hexdigest()[:20]
+    snapshot = Path(tempfile.gettempdir()) / ("luna-review-" + profile + ".json")
+    if not refresh:
+        try:
+            if time.time() - snapshot.stat().st_mtime < 240:
+                return json.loads(snapshot.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            pass
+    data = call(app_home, True)
+    data["checkedAt"] = int(time.time() * 1000)
+    # The detailed snapshot stays in the OS temp folder and is replaced atomically.
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=snapshot.parent, delete=False) as temp:
+        json.dump(data, temp)
+    staged = Path(temp.name)
+    try:
+        staged.replace(snapshot)
+    finally:
+        staged.unlink(missing_ok=True)
+    return data
+
+
+def ready_snapshot(data):
+    counts = data["details"].get("statusCounts") or {}
+    ready, verified, candidates = (counts.get(key) for key in ("ready", "readyVerified", "readyCandidates"))
+    if not all(type(value) is int and value >= 0 for value in (ready, verified, candidates)):
+        return {"ready": None, "coverage": None, "checkedAt": data.get("checkedAt")}
+    return {
+        "ready": ready,
+        "checkedAt": data["checkedAt"],
+        "coverage": {"complete": verified == candidates, "scannedPages": verified, "totalPages": candidates},
+    }
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(call(Path(sys.argv[1]), "--details" in sys.argv[2:])))
+        flags = sys.argv[2:]
+        warm = "--warm-details" in flags
+        data = summary(Path(sys.argv[1]), warm or "--details" in flags, "--refresh" in flags)
+        if warm:
+            data = ready_snapshot(data)
+        elif "--details" in flags:
+            data["readySnapshot"] = ready_snapshot(data)
+        print(json.dumps(data))
     except (Empty, TimeoutError):
         print(json.dumps({"error": "MCP Confluence belum merespons. Cek koneksi ke Confluence."}))
     except (KeyError, TypeError, OSError, json.JSONDecodeError):

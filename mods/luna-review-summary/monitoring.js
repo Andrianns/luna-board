@@ -9,6 +9,20 @@ const STATUS = {
 };
 const EVIDENCE = { present: "Hasil BE terisi", absent: "Hasil BE kosong", unknown: "Hasil BE belum terverifikasi" };
 const ROLE = { BE: "BE", FE: "FE", Unknown: "Role belum diketahui" };
+const PALETTE = {
+  blue: { ink: "#bbddff", fill: "#27486a" },
+  sage: { ink: "#b2f0c6", fill: "#254d3e" },
+  amber: { ink: "#ffe0a3", fill: "#634927" },
+  lilac: { ink: "#e8c9ff", fill: "#523865" },
+  slate: { ink: "#c8dcf1", fill: "#35465b" },
+  teal: { ink: "#a8efe7", fill: "#245050" },
+  rose: { ink: "#ffd0da", fill: "#603847" },
+  periwinkle: { ink: "#d3d8ff", fill: "#383f68" },
+  stone: { ink: "#e4d6c5", fill: "#4f473f" },
+};
+const STATUS_COLOR = { ready: PALETTE.amber, done: PALETTE.sage, inProgress: PALETTE.blue, unknown: PALETTE.stone };
+const EVIDENCE_COLOR = { present: PALETTE.teal, absent: PALETTE.rose, unknown: PALETTE.stone };
+const ROLE_COLOR = { BE: PALETTE.periwinkle, FE: PALETTE.rose, Unknown: PALETTE.stone };
 const PAGE_SIZE = 12;
 const normalize = (value) => String(value ?? "").toLocaleLowerCase().trim();
 const number = (value) => Number.isFinite(value) && value >= 0 ? value : null;
@@ -86,8 +100,9 @@ function reviewerStats(pages, filters, details) {
   return values.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
 }
 
-function box(t) {
-  return v_flex().min_w(0).gap(8).p(11).rounded(11).border(1).border_color(t.accent).bg(t.surface);
+function box(t, tone) {
+  return v_flex().min_w(0).gap(8).p(11).rounded(11).border(1)
+    .border_color(t.accent).bg(tone?.fill ?? t.surface);
 }
 
 function title(t, label) {
@@ -98,10 +113,10 @@ function dim(t, label) {
   return div().text_size(10.5).text_color(t.muted).child(label);
 }
 
-function metric(t, label, value) {
-  return box(t).flex_1()
+function metric(t, label, value, tone) {
+  return box(t, tone).flex_1()
     .child(title(t, label))
-    .child(div().text_size(22).font_semibold().text_color(t.accent).child(value == null ? "—" : String(value)));
+    .child(div().text_size(22).font_semibold().text_color(tone.ink).child(value == null ? "—" : String(value)));
 }
 
 function bar(t, amount, total, color) {
@@ -110,8 +125,8 @@ function bar(t, amount, total, color) {
     .when(percent > 0, (el) => el.child(div().w(percent + "%").h_full().rounded(4).bg(color)));
 }
 
-function breakdown(t, label, rows, total) {
-  return box(t).flex_1().child(title(t, label))
+function breakdown(t, label, rows, total, tone) {
+  return box(t, tone).flex_1().child(title(t, label))
     .children(rows.map(([text, size, color]) => v_flex().gap(4)
       .child(h_flex().justify_between().gap(6).child(dim(t, text)).child(div().child(String(size))))
       .child(bar(t, size, total, color))));
@@ -124,14 +139,15 @@ function button(t, id, label, click) {
 }
 
 function roleChart(t, role, rows) {
-  return box(t).flex_1().child(title(t, role === "Unknown" ? ROLE.Unknown : "Reviewer " + role))
+  const tone = ROLE_COLOR[role];
+  return box(t, tone).flex_1().child(title(t, role === "Unknown" ? ROLE.Unknown : "Reviewer " + role))
     .when(!rows.length, (el) => el.child(dim(t, "Kosong untuk filter ini.")))
     .when(rows.length > 0, (el) => el.child(v_flex().id("monitoring-pic-" + role).max_h(220).gap(8).overflow_y_scrollbar()
       .children(rows.map((item) => v_flex().gap(4)
         .child(h_flex().justify_between().items_center().gap(7)
           .child(div().flex_1().min_w(0).truncate().tooltip(item.name).child(item.name))
           .child(dim(t, item.checked + "/" + item.total + " review")))
-        .child(bar(t, item.checked, item.total, t.accent))))));
+        .child(bar(t, item.checked, item.total, tone.ink))))));
 }
 
 function checkLabel(page) {
@@ -147,7 +163,7 @@ function pageRow(t, item, index, open, filters) {
     .child(v_flex().flex_1().min_w(0).gap(4)
       .child(div().font_semibold().min_w(0).truncate().tooltip(item.title).child(item.title))
       .child(h_flex().gap(8).flex_wrap()
-        .child(div().text_size(10.5).text_color(item.status === "ready" ? t.accent : t.foreground).child(STATUS[item.status]))
+        .child(div().text_size(10.5).text_color(STATUS_COLOR[item.status].ink).child(STATUS[item.status]))
         .child(dim(t, EVIDENCE[item.evidence]))
         .child(dim(t, checkLabel(item)))
         .when(item.anomaly, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child("Anomali"))))
@@ -162,16 +178,16 @@ export function renderMonitoring(t, report, filters = {}, { open, changePage } =
     ? counts.ready : null;
   const out = v_flex().min_w(0).gap(12)
     .child(h_flex().gap(8).items_stretch()
-      .child(metric(t, "Total review saya", report?.total))
-      .child(metric(t, "Done Review", report?.done))
-      .child(metric(t, "Ready to Review", ready))
-      .child(metric(t, "Ceklis saya", report?.checked == null || report?.totalChecks == null ? null : report.checked + "/" + report.totalChecks)));
+      .child(metric(t, "Total review saya", report?.total, PALETTE.blue))
+      .child(metric(t, "Done Review", report?.done, PALETTE.sage))
+      .child(metric(t, "Ready to Review", ready, PALETTE.amber))
+      .child(metric(t, "Ceklis saya", report?.checked == null || report?.totalChecks == null ? null : report.checked + "/" + report.totalChecks, PALETTE.lilac)));
   if (!details) return out.child(dim(t, "Rincian monitoring belum tersedia."));
   const pages = filteredMonitoringPages(report, filters);
   const statusCounts = Object.keys(STATUS).map((key) => [STATUS[key], pages.filter((page) => page.status === key).length,
-    key === "unknown" ? t.muted : key === "inProgress" ? t.working : t.accent]);
+    STATUS_COLOR[key].ink]);
   const evidenceCounts = Object.keys(EVIDENCE).map((key) => [EVIDENCE[key], pages.filter((page) => page.evidence === key).length,
-    key === "unknown" ? t.muted : key === "present" ? t.accent : t.working]);
+    EVIDENCE_COLOR[key].ink]);
   const stats = reviewerStats(pages, filters, details);
   const lastPage = Math.max(0, Math.ceil(pages.length / PAGE_SIZE) - 1);
   const page = Math.min(lastPage, Math.max(0, Number(filters.page) || 0));
@@ -185,8 +201,8 @@ export function renderMonitoring(t, report, filters = {}, { open, changePage } =
     .when(ready != null && counts.readyVerified < counts.readyCandidates,
       (el) => el.child(dim(t, "Verifikasi Ready: " + counts.readyVerified + "/" + counts.readyCandidates + " kandidat saya.")))
     .child(h_flex().gap(8).items_stretch()
-      .child(breakdown(t, "Status halaman", statusCounts, pages.length))
-      .child(breakdown(t, "Bukti hasil review BE", evidenceCounts, pages.length)))
+      .child(breakdown(t, "Status halaman", statusCounts, pages.length, PALETTE.slate))
+      .child(breakdown(t, "Bukti hasil review BE", evidenceCounts, pages.length, PALETTE.teal)))
     .child(h_flex().gap(8).items_stretch()
       .children(Object.keys(ROLE).filter((role) => role !== "Unknown" || stats.some((item) => roleOf(item) === role))
         .map((role) => roleChart(t, role, stats.filter((item) => roleOf(item) === role)))))
