@@ -26,7 +26,7 @@ When asked to add this layout, also do the following, in order. Skip anything al
 3. **Fonts.** Nothing to install: IBM Plex Mono ships in `mods/luna-board/fonts/` and JetBrains Mono ships with Herdr. Copy the `fonts/` folder with the mod.
 4. **Layout.** Copy, check and switch as described in the installation notes below.
 5. **Provider CLIs.** Ask which of Kiro, Codex and Claude Code the user wants and install them using each vendor's official instructions. The user signs in themselves (`kiro-cli login`, `codex login`, `claude`). Never ask for or copy credentials.
-6. **Skills** from https://github.com/Andrianns/skillsku. Name only the targets the user chose:
+6. **Skills** from https://github.com/Andrianns/skillsku. That repository is private, so first have the user sign in to GitHub with access to it (`winget install --id GitHub.cli -e`, then the user runs `gh auth login` and `gh auth setup-git`). Name only the targets the user chose:
    `skillshare init --remote https://github.com/Andrianns/skillsku.git -t "kiro,codex,claude" --no-copy --no-skill`
    then `skillshare sync --dry-run`, review it, and `skillshare sync`. If Skillshare is already configured, stop and ask before changing its source or remote; existing skills with the same name can be replaced.
 7. **Agents.** For each installed CLI create one agent if it does not exist, for example:
