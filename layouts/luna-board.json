@@ -1,0 +1,174 @@
+{
+  "id": "root",
+  "type": "row",
+  "title": "Luna Board",
+  "theme": "luna-board",
+  "font": "JetBrains Mono",
+  "ui_font": "IBM Plex Mono",
+  "font_size": 13,
+  "titlebar": "none",
+  "traffic_lights": [
+    12,
+    16
+  ],
+  "background": "chrome",
+  "terminal_padding": [
+    10,
+    14
+  ],
+  "divider": {
+    "width": 1,
+    "color": "border"
+  },
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "column",
+      "size": {
+        "px": 268
+      },
+      "min": 44,
+      "max": 480,
+      "background": "chrome",
+      "resizable": false,
+      "children": [
+        {
+          "id": "sidebar-top",
+          "type": "block",
+          "size": {
+            "px": 46
+          },
+          "window_drag": true,
+          "content": {
+            "mod": "luna-sheet-side",
+            "props": {
+              "part": "top"
+            }
+          }
+        },
+        {
+          "id": "explorer",
+          "type": "block",
+          "border": {
+            "width": 1,
+            "color": "border"
+          },
+          "size": {
+            "weight": 1
+          },
+          "min": 90,
+          "content": {
+            "mod": "luna-explorer"
+          }
+        },
+        {
+          "id": "sidebar-footer",
+          "type": "block",
+          "size": {
+            "px": 32
+          },
+          "content": {
+            "mod": "luna-sheet-side",
+            "props": {
+              "part": "foot"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "work",
+      "type": "column",
+      "resizable": false,
+      "children": [
+        {
+          "id": "luna-topbar",
+          "type": "block",
+          "size": {
+            "px": 46
+          },
+          "window_drag": true,
+          "content": {
+            "mod": "luna-topbar"
+          }
+        },
+        {
+          "id": "work-body",
+          "type": "row",
+          "resizable": true,
+          "padding": 8,
+          "gap": 8,
+          "children": [
+            {
+              "id": "main",
+              "type": "block",
+              "content": {
+                "tab": "active",
+                "pane": {
+                  "gap": 8,
+                  "radius": 0,
+                  "background": "background",
+                  "lone": true,
+                  "border": {
+                    "width": 1,
+                    "color": "border"
+                  },
+                  "focus": {
+                    "width": 1,
+                    "color": "accent"
+                  },
+                  "header": {
+                    "content": {
+                      "mod": "luna-sheet-pane"
+                    },
+                    "program_background": true,
+                    "height": 32,
+                    "position": "top",
+                    "reveal": "always"
+                  }
+                }
+              }
+            },
+            {
+              "id": "panel",
+              "type": "column",
+              "size": {
+                "px": 400
+              },
+              "min": 320,
+              "max": 900,
+              "children": [
+                {
+                  "id": "board",
+                  "type": "block",
+                  "content": {
+                    "mod": "luna-board"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "skillshare-panel",
+              "type": "column",
+              "hidden": true,
+              "size": {
+                "px": 400
+              },
+              "min": 380,
+              "max": 720,
+              "children": [
+                {
+                  "id": "skillshare",
+                  "type": "block",
+                  "content": {
+                    "mod": "skillshare"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

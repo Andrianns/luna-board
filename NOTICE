@@ -1,0 +1,10 @@
+Luna Board
+
+The layout and mods under mods/luna-* are distributed under Apache-2.0.
+Portions of luna-sheet-side and luna-sheet-pane were adapted from the
+Herdr desktop app (https://github.com/herdrdev/herdr-app), Apache-2.0.
+The Herdr license is included in LICENSE and licenses/herdr-Apache-2.0.txt.
+
+mods/skillshare is adapted from the Skillshare Herdr panel
+(https://github.com/runkids/skillshare/tree/main/herdr/skillshare-mod).
+Copyright (c) 2025 runkids. Its MIT license is in licenses/skillshare-MIT.txt.

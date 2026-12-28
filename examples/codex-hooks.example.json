@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {"type": "command", "command": "<PYTHON> -B \"<HERDR_APP_HOME>/mods/luna-explorer/subagent_hook.py\" codex SessionStart"}
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "<PYTHON> -B \"<HERDR_APP_HOME>/mods/luna-explorer/subagent_hook.py\" codex SubagentStart"}
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "<PYTHON> -B \"<HERDR_APP_HOME>/mods/luna-explorer/subagent_hook.py\" codex SubagentStop"}
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {"type": "command", "command": "<PYTHON> -B \"<HERDR_APP_HOME>/mods/luna-explorer/subagent_hook.py\" codex SessionEnd"}
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {"type": "command", "command": "<PYTHON> -B \"<HERDR_APP_HOME>/mods/luna-explorer/subagent_hook.py\" codex Interrupt"}
+        ]
+      }
+    ]
+  }
+}
