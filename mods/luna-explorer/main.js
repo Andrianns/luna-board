@@ -139,6 +139,11 @@ export default class LunaExplorer extends View {
       .cursor_pointer()
       .when(on, (el) => el.bg(t.accent + "1f").border_l(3).border_color(t.accent))
       .hover((s) => s.bg(on ? t.accent + "2b" : t.hover))
+      // Herdr's own space menu: Rename, Close and so on.
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: space.id } } });
+      })
       .on_click((_e, cx) => {
         setShared("luna.worker", null);
         const monitor = provider.id === "codex" && shared("luna.codex-monitor-tabs")?.[space.tabs.find((tab) => tab.active)?.id];

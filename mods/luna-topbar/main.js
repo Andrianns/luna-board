@@ -63,7 +63,7 @@ export default class LunaTopbar extends View {
         .when(Boolean(icon?.icon), (el) => el.child(icon.tint
           ? svg(icon.icon).size(14).text_color(on ? t.accent : t.muted)
           : image(icon.icon).size(14)))
-        .child(div().text_size(12.5).font_semibold().text_color(on ? t.foreground : t.muted).child(item.name))
+        .child(div().text_size(12.5).font_semibold().text_color(on ? t.foreground : t.muted).child(index === 0 ? space.name : item.name))
         .when(item.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
         .when(index > 0, (el) => el.child(div().id(`luna-tab-close-${item.id}`).flex_none().text_color(t.dim)
           .hover((s) => s.text_color(t.foreground)).tooltip("Tutup tab")
