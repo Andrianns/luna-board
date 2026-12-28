@@ -1,11 +1,10 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, props, setShared, theme, window } from "herdr";
 import { monitoringFilters, renderMonitoring, renderMonitoringDetail } from "./monitoring.js";
 
 const COUNTS_KEY = "luna.review-summary.counts";
 const REFRESH_INTERVAL = 5 * 60 * 1000;
-const ENTRANCE_MOTION = { duration: 480, easing: "ease-out" };
 const EMPTY_FILTERS = { query: "", role: "", pic: "", status: "", evidence: "", page: 0 };
 const SELECTORS = [
   ["role", "Role", "Semua role", "roles"],
@@ -18,8 +17,16 @@ function action(t, id, label, fn, { active = false, disabled = false } = {}) {
   return div().id(id).min_h(28).px(10).flex().items_center().flex_none().rounded(7).border(1)
     .border_color(active ? t.accent : t.border).bg(active ? t.accent : t.surface)
     .font_semibold().text_color(disabled ? t.dim : active ? t.accent_foreground : t.foreground)
-    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.border_color(t.accent)).on_click(fn))
+    .when(!disabled, (el) => el.cursor_pointer().hover((style) => active ? style.border_color(t.accent) : style.border_color(t.accent).bg(t.hover)).on_click(fn))
     .child(label);
+}
+
+function skeleton(t) {
+  const row = (count, h) => h_flex().gap(12).children(Array.from({ length: count }, () =>
+    div().flex_1().h(h).rounded(11).border(1).border_color(t.border).bg(t.surface)
+      .loop("opacity", { from: 0.35, to: 0.9, period: 1400 })));
+  return v_flex().gap(12).child(row(4, 70)).child(row(2, 150)).child(row(3, 200))
+    .child(div().text_color(t.muted).child("Memuat ceklis, PIC, dan hasil review BE dari Confluence."));
 }
 
 function inputBox(t, state) {
@@ -57,6 +64,7 @@ export default class LunaReviewSummary extends View {
     cx.timer.after(24, (ctx) => {
       this.entered = true;
       ctx.notify();
+      ctx.timer.after(24, (c) => { this.bodyShown = true; c.notify(); });
     });
   }
 
@@ -102,11 +110,38 @@ export default class LunaReviewSummary extends View {
     cx.notify();
   }
 
-  showDetail(cx, detail) {
-    this.openFilter = null;
-    this.detailQuery.set_value("");
-    this.detail = { ...detail, query: "", page: 0 };
+  swapBody(cx, apply) {
+    if (this.swapping) return;
+    this.swapping = true;
+    this.bodyShown = false;
     cx.notify();
+    cx.spawn(async (ctx) => {
+      await ctx.sleep(140);
+      apply();
+      ctx.notify();
+      await ctx.sleep(24);
+      this.bodyShown = true;
+      this.swapping = false;
+      ctx.notify();
+    });
+  }
+
+  showDetail(cx, detail) {
+    this.swapBody(cx, () => {
+      this.openFilter = null;
+      this.detailQuery.set_value("");
+      this.detail = { ...detail, query: "", page: 0 };
+    });
+  }
+
+  close(cx) {
+    if (this.leaving) return;
+    this.leaving = true;
+    cx.notify();
+    cx.spawn(async (ctx) => {
+      await ctx.sleep(180);
+      closeOverlay(props()?.overlay);
+    });
   }
 
   open(cx, url) {
@@ -150,13 +185,15 @@ export default class LunaReviewSummary extends View {
 
   render() {
     const t = theme();
+    const up = this.entered && !this.leaving;
+    const motion = { duration: this.leaving ? 180 : 480, easing: "ease-out" };
     const report = this.report;
     const detail = this.detail;
     const options = report && !detail ? monitoringFilters(report) : {};
     const filtered = SELECTORS.some(([key]) => Boolean(this.filters[key])) || Boolean(this.filters.query);
     return v_flex().id("review-summary-surface").size_full().min_h(0).relative()
-      .top(this.entered ? 0 : 44).opacity(this.entered ? 1 : 0.08)
-      .transition("top", ENTRANCE_MOTION).transition("opacity", ENTRANCE_MOTION)
+      .top(up ? 0 : this.leaving ? 18 : 44).opacity(up ? 1 : this.leaving ? 0 : 0.08)
+      .transition("top", motion).transition("opacity", motion)
       .on_size_change((size, cx) => { if (size.width > 0 && size.height > 0) this.enter(cx); })
       .rounded(14).overflow_hidden().border(1).border_color(t.accent).bg(t.canvas ?? t.background)
       .text_color(t.foreground).font_family("IBM Plex Mono").text_size(12)
@@ -164,13 +201,15 @@ export default class LunaReviewSummary extends View {
         .child(v_flex().min_w(0).flex_1().gap(2)
           .child(div().font_semibold().text_size(17).child("Ringkasan Reviewer"))
           .child(div().text_color(t.muted).text_size(10.5).child(
-            this.loading ? "Memeriksa Confluence…" : this.checkedAt ? "Confluence · Diperbarui " + utcLocalTime(this.checkedAt) : "Confluence")))
+            this.loading ? h_flex().gap(6).items_center()
+              .child(svg("mods/luna-review-summary/spinner.svg").size(12).text_color(t.accent).spin(900))
+              .child("Memeriksa Confluence…") : this.checkedAt ? "Confluence · Diperbarui " + utcLocalTime(this.checkedAt) : "Confluence")))
         .child(h_flex().gap(6)
           .child(action(t, "review-summary-refresh", "Muat ulang", (_e, cx) => this.refresh(cx, true), { disabled: this.loading }))
-          .child(action(t, "review-summary-close", "Tutup", () => closeOverlay(props()?.overlay)))))
+          .child(action(t, "review-summary-close", "Tutup", (_e, cx) => this.close(cx)))))
       .when(Boolean(this.error), (el) => el.child(div().px(18).py(8).text_color(t.blocked).child(this.error)))
       .when(Boolean(detail), (el) => el.child(h_flex().px(18).py(10).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(action(t, "review-summary-back", "← Ringkasan", (_e, cx) => { this.detail = null; cx.notify(); }))
+        .child(action(t, "review-summary-back", "← Ringkasan", (_e, cx) => this.swapBody(cx, () => { this.detail = null; })))
         .child(div().min_w(0).flex_1().child(inputBox(t, this.detailQuery)))))
       .when(Boolean(report && !detail), (el) => el.child(h_flex().px(18).py(10).gap(8).flex_wrap().items_center().border_b(1).border_color(t.border)
         .child(div().min_w(180).flex_1().child(inputBox(t, this.query)))
@@ -178,15 +217,19 @@ export default class LunaReviewSummary extends View {
         .when(filtered, (row) => row.child(action(t, "review-summary-reset", "Reset", (_e, cx) => this.resetFilters(cx))))))
       .child(v_flex().id(detail ? "review-summary-detail-body" : "review-summary-body").min_h(0).flex_1().overflow_y_scrollbar()
         .child(v_flex().p(18).gap(12)
+          .opacity(this.bodyShown ? (this.loading && this.report ? 0.6 : 1) : 0).transition("opacity", { duration: 200, easing: "ease-out" })
           .when(Boolean(report && !detail), (el) => el.child(renderMonitoring(t, report, this.filters, {
             open: (cx, url) => this.open(cx, url),
             changePage: (cx, page) => { this.filters = { ...this.filters, page }; cx.notify(); },
             showDetail: (cx, selection) => this.showDetail(cx, selection),
+            shown: this.bodyShown,
           })))
           .when(Boolean(report && detail), (el) => el.child(renderMonitoringDetail(t, report, this.filters, detail, {
             open: (cx, url) => this.open(cx, url),
             changePage: (cx, page) => { this.detail = { ...this.detail, page }; cx.notify(); },
+            update: (cx, patch) => { this.detail = { ...this.detail, ...patch }; cx.notify(); },
+            shown: this.bodyShown,
           })))
-          .when(!report && this.loading, (el) => el.child(div().text_color(t.muted).child("Memuat ceklis, PIC, dan hasil review BE dari Confluence.")))));
+          .when(!report && this.loading, (el) => el.child(skeleton(t)))));
   }
 }
