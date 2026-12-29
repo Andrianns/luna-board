@@ -150,6 +150,48 @@ def summary(app_home, include_details, refresh):
     return data
 
 
+def known_roles(pages):
+    """Name -> BE/FE from pages that label it; older pages without the column say Unknown."""
+    roles = {}
+    for page in pages:
+        for box in [box for feature in page.get("features") or [] for box in feature]:
+            if box.get("name") and box.get("role") in ("BE", "FE"):
+                roles[box["name"]] = "Unknown" if roles.get(box["name"], box["role"]) != box["role"] else box["role"]
+    return roles
+
+
+def feature_counts(pages, me, roles):
+    """My fitur boxes: a fitur is mine to do only while nobody with my role has checked it."""
+    counts = {"mine": 0, "open": 0, "byOthers": 0, "duplicate": 0}
+    role_of = lambda box: box.get("role") if box.get("role") in ("BE", "FE") else roles.get(box.get("name"), "Unknown")
+    for page in pages:
+        results = page.get("featureResults") or []
+        for index, feature in enumerate(page.get("features") or []):
+            # "Tidak ada pengembangan BE": no BE work in this fitur, so no BE box is owed.
+            no_backend = index < len(results) and results[index] == "none"
+            for box in [box for box in feature if box.get("name") == me]:
+                if no_backend and role_of(box) == "BE":
+                    continue
+                same = [other for other in feature if role_of(other) == role_of(box)]
+                checked = sum(1 for other in same if other.get("checked"))
+                counts["mine" if box.get("checked") else "byOthers" if checked else "open"] += 1
+                if checked > 1:
+                    counts["duplicate"] += 1
+    return counts
+
+
+def covered_by_others(page, me, roles):
+    """None of my fitur is open: someone with my role checked every fitur that lists me."""
+    counts = feature_counts([page], me, roles)
+    return bool(page.get("features")) and counts["open"] == 0 and counts["byOthers"] > 0
+
+
+def nothing_owed(page, me, roles):
+    """Every fitur listing me says there is no BE work."""
+    counts = feature_counts([page], me, roles)
+    return bool(page.get("features")) and not any(counts[key] for key in ("mine", "open", "byOthers"))
+
+
 def board_counts(data, year=""):
     """Card numbers per NCM page that lists me: one checked feature means I reviewed it."""
     def n(value):
@@ -160,8 +202,12 @@ def board_counts(data, year=""):
     rest = [page for page in mine if n(page.get("personalChecked")) == 0]
     quiet = [page for page in rest if page.get("reviewerChecked") == 0]
     ready = sum(1 for page in quiet if page.get("backendResult") == "absent")
-    by_others = sum(1 for page in rest if n(page.get("reviewerChecked")) > 0)
-    be_only = sum(1 for page in quiet if page.get("backendResult") == "present")
+    roles = known_roles(data["details"].get("pages") or [])
+    by_others = sum(1 for page in rest if covered_by_others(page, data.get("me"), roles))
+    no_backend = sum(1 for page in rest if nothing_owed(page, data.get("me"), roles))
+    # Same rule as the MCP's anomalies: BE result filled, no BE reviewer checked.
+    anomalies = {row.get("url") for row in data["details"].get("anomalies") or []}
+    be_only = sum(1 for page in mine if page.get("url") in anomalies)
     return {
         # The MCP's own total counts every year; per-year totals are what was read.
         "total": data.get("total") if not year else len(mine),
@@ -172,8 +218,10 @@ def board_counts(data, year=""):
         "ready": ready,
         "byOthers": by_others,
         "beOnly": be_only,
-        # Untouched by me but the page's checkboxes or BE result could not be read.
-        "unverified": len(rest) - ready - by_others - be_only,
+        # Still on me: not checked by me and at least one fitur nobody with my role checked.
+        "noBackend": no_backend,
+        "todo": len(rest) - by_others - no_backend,
+        "features": feature_counts(mine, data.get("me"), roles),
         "checked": sum(n(page.get("personalChecked")) for page in mine),
         "totalChecks": sum(n(page.get("personalTotal")) for page in mine),
     }

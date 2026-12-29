@@ -10,7 +10,7 @@ const STATUS = {
 const EVIDENCE = { present: "Hasil BE terisi", absent: "Hasil BE kosong", unknown: "Hasil BE belum terverifikasi" };
 const ROLE = { BE: "BE", FE: "FE", Unknown: "Role belum diketahui" };
 // A reviewer's own progress on one NCM page: one checked feature counts as reviewed.
-const MINE = { done: "Sudah direview", todo: "Belum direview" };
+const MINE = { done: "Sudah direview", byOthers: "Direview orang lain", todo: "Belum direview", none: "Tanpa pekerjaan BE" };
 const PALETTE = {
   blue: { ink: "#bbddff", fill: "#27486a" },
   sage: { ink: "#b2f0c6", fill: "#254d3e" },
@@ -25,7 +25,7 @@ const PALETTE = {
 const STATUS_COLOR = { ready: PALETTE.amber, done: PALETTE.sage, inProgress: PALETTE.blue, unknown: PALETTE.stone };
 const EVIDENCE_COLOR = { present: PALETTE.teal, absent: PALETTE.rose, unknown: PALETTE.stone };
 const ROLE_COLOR = { BE: PALETTE.periwinkle, FE: PALETTE.rose, Unknown: PALETTE.stone };
-const MINE_COLOR = { todo: PALETTE.amber, done: PALETTE.sage };
+const MINE_COLOR = { todo: PALETTE.amber, byOthers: PALETTE.blue, done: PALETTE.sage, none: PALETTE.stone };
 const CLEAR = "#00000000";
 const GROW = { duration: 720, easing: "ease-out" };
 const PAGE_SIZE = 12;
@@ -78,7 +78,8 @@ export function withKnownRoles(report) {
     : { ...reviewer, role: roles.get(reviewer.name) ?? reviewer.role };
   const fixed = { ...report, details: { ...details,
     reviewers: mergeReviewers((details.reviewers ?? []).map(fill)),
-    pages: Array.isArray(details.pages) ? pages.map((page) => ({ ...page, reviewers: mergeReviewers((page.reviewers ?? []).map(fill)) })) : details.pages,
+    pages: Array.isArray(details.pages) ? pages.map((page) => ({ ...page, reviewers: mergeReviewers((page.reviewers ?? []).map(fill)),
+      features: (page.features ?? []).map((feature) => feature.map(fill)) })) : details.pages,
   } };
   knownRoles.set(report, fixed);
   return fixed;
@@ -131,16 +132,41 @@ export function filteredMonitoringPages(source, filters = {}) {
   });
 }
 
+// One person's fitur boxes on a page. A fitur stays someone's to do only while nobody with the same
+// role has checked it; once any of them has, it belongs to whoever checked it.
+function featureTally(page, name, role) {
+  const tally = { mine: 0, open: 0, byOthers: 0, duplicate: 0 };
+  for (const [index, feature] of (page.features ?? []).entries()) {
+    // "Tidak ada pengembangan BE": no BE work in this fitur, so no BE box is owed.
+    if (role === "BE" && page.featureResults?.[index] === "none") continue;
+    const same = feature.filter((box) => roleOf(box) === role);
+    const checked = same.filter((box) => box.checked).length;
+    for (const box of same) {
+      if (box.name !== name) continue;
+      tally[box.checked ? "mine" : checked ? "byOthers" : "open"]++;
+      if (checked > 1) tally.duplicate++;
+    }
+  }
+  return tally;
+}
+
+const fiturLabel = (f) => f.mine + "/" + (f.mine + f.open) + " fitur · " + f.byOthers + " dicentang orang lain";
+
 function reviewerStats(pages, filters, details) {
   const stats = new Map();
   for (const page of pages) {
     for (const reviewer of page.reviewers ?? []) {
       if (!reviewer.name || !reviewerMatches(reviewer, filters)) continue;
       const key = JSON.stringify([reviewer.name, roleOf(reviewer)]);
-      const row = stats.get(key) ?? { name: reviewer.name, role: roleOf(reviewer), reviewed: 0, checked: 0, total: 0 };
+      const row = stats.get(key) ?? { name: reviewer.name, role: roleOf(reviewer), reviewed: 0, checked: 0, total: 0,
+        mine: 0, open: 0, byOthers: 0 };
       if ((number(reviewer.checked) ?? 0) > 0) row.reviewed++;
       row.checked += number(reviewer.checked) ?? 0;
       row.total += number(reviewer.total) ?? 0;
+      const features = featureTally(page, reviewer.name, roleOf(reviewer));
+      row.mine += features.mine;
+      row.open += features.open;
+      row.byOthers += features.byOthers;
       stats.set(key, row);
     }
   }
@@ -227,7 +253,7 @@ function roleChart(t, role, rows, ncm, showDetail, order) {
           .child(div().flex_1().min_w(0).truncate().tooltip(item.name).child(item.name))
           .child(div().text_color(tone.ink).child(item.reviewed == null ? "—" : item.reviewed + "/" + ncm + " NCM")))
         .child(bar(t, item.reviewed ?? 0, ncm, tone.ink))
-        .child(dim(t, item.checked + "/" + item.total + " fitur dicentang")))))), order);
+        .when(item.mine != null, (row) => row.child(dim(t, fiturLabel(item)))))))), order);
 }
 
 function checkLabel(page) {
@@ -294,7 +320,12 @@ export function personDetailPages(source, filters, detail) {
     const checked = sum(mine, "checked");
     const total = sum(mine, "total");
     if (!total || (query && !normalize(page.title).includes(query))) return [];
-    return [{ ...page, mine: { checked, total, state: checked > 0 ? "done" : "todo" } }];
+    const features = featureTally(page, detail.pic, detail.key);
+    // Nothing of mine left open: every fitur listing me was checked by someone with my role.
+    const coveredByOthers = (page.features ?? []).length > 0 && features.open === 0 && features.byOthers > 0;
+    const nothingOwed = (page.features ?? []).length > 0 && !features.mine && !features.open && !features.byOthers;
+    const state = checked > 0 ? "done" : coveredByOthers ? "byOthers" : nothingOwed ? "none" : "todo";
+    return [{ ...page, mine: { checked, total, state, features } }];
   });
 }
 
@@ -318,8 +349,9 @@ function personRow(t, item, index, open, name) {
         .child(dim(t, EVIDENCE[item.evidence]))
         .when(item.anomaly, (el) => el.child(div().text_size(10.5).text_color(t.blocked).child("Anomali")))))
     .child(v_flex().w(120).flex_none().gap(4)
-      .child(div().text_size(10.5).text_color(tone.ink).child(item.mine.checked + "/" + item.mine.total + " fitur"))
-      .child(bar(t, item.mine.checked, item.mine.total, tone.ink, 6)))
+      .child(div().text_size(10.5).text_color(tone.ink).child(item.mine.features.mine + "/" +
+        (item.mine.features.mine + item.mine.features.open) + " fitur"))
+      .child(bar(t, item.mine.features.mine, item.mine.features.mine + item.mine.features.open, tone.ink, 6)))
     .when(Boolean(item.url), (el) => el.child(dim(t, "↗"))), index);
 }
 
@@ -331,10 +363,10 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
   const segment = detail.segment ?? "done";
   const shownPages = segment === "all" ? pages : pages.filter((item) => item.mine.state === segment);
   // NCMs still to review first.
-  const order = { todo: 0, done: 1 };
+  const order = { todo: 0, byOthers: 1, done: 2, none: 3 };
   shownPages.sort((a, b) => order[a.mine.state] - order[b.mine.state]);
-  const checked = sum(pages.map((item) => item.mine), "checked");
-  const total = sum(pages.map((item) => item.mine), "total");
+  const features = ["mine", "open", "byOthers", "duplicate"].reduce((all, key) =>
+    ({ ...all, [key]: sum(pages.map((item) => item.mine.features), key) }), {});
   const ncm = ncmTotal(filteredMonitoringPages(source, filters));
   const percent = ncm ? Math.round(counts.done / ncm * 100) : 0;
   const { current, lastPage, rows } = pageWindow(shownPages, detail.page);
@@ -347,14 +379,15 @@ function renderPersonDetail(t, source, filters, detail, { open, changePage, upda
           .child(detail.pic.split(/\s+/).slice(0, 2).map((word) => word[0] ?? "").join("").toUpperCase()))
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(div().text_size(16).font_semibold().truncate().child(detail.pic))
-          .child(dim(t, "Reviewer " + ROLE[detail.key] + " · 1 fitur dicentang = NCM sudah direview")))
+          .child(dim(t, "Reviewer " + ROLE[detail.key] + " · fitur yang sudah dicentang reviewer lain bukan tanggungan lagi")))
         .child(div().text_size(24).font_semibold().text_color(tone.ink).child(percent + "%")))
       .child(bar(t, counts.done, ncm, tone.ink, 10))
-      .child(dim(t, counts.done + " dari " + ncm + " NCM sudah direview · " + checked + "/" + total + " fitur dicentang")), 0))
+      .child(dim(t, counts.done + " dari " + ncm + " NCM sudah direview · " + fiturLabel(features)
+        + (features.duplicate ? " · " + features.duplicate + " fitur dicentang lebih dari 1 orang" : ""))), 0))
     .child(h_flex().gap(8)
       .children(Object.keys(MINE).map((state, index) => tile(t, "person-tile-" + state, MINE[state], counts[state],
         MINE_COLOR[state], segment === state, pick(state), index + 1)))
-      .child(tile(t, "person-tile-all", "NCM tercantum", pages.length, PALETTE.slate, segment === "all", pick("all"), 3)))
+      .child(tile(t, "person-tile-all", "NCM tercantum", pages.length, PALETTE.slate, segment === "all", pick("all"), 5)))
     .child(box(t).gap(4)
       .child(h_flex().justify_between().px(8).pb(4)
         .child(title(t, (segment === "all" ? "NCM tercantum" : MINE[segment]) + " · " + shownPages.length))
@@ -379,9 +412,17 @@ export function monitoringDetailPages(source, filters, detail) {
   });
 }
 
+function roleOfName(source, name) {
+  const pages = withKnownRoles(source)?.details?.pages ?? [];
+  return pages.flatMap((page) => page.reviewers ?? []).find((reviewer) => reviewer.name === name && roleOf(reviewer) !== "Unknown")?.role;
+}
+
 export function renderMonitoringDetail(t, report, filters, detail, actions) {
   shown = actions.shown ?? true;
   if (detail.kind === "role" && detail.pic) return renderPersonDetail(t, report, filters, detail, actions);
+  // "Fitur saya" is my own reviewer view.
+  const myRole = detail.kind === "personal" && detail.key === "checks" && report.me ? roleOfName(report, report.me) : null;
+  if (myRole) return renderPersonDetail(t, report, filters, { ...detail, kind: "role", key: myRole, pic: report.me }, actions);
   const pages = monitoringDetailPages(report, filters, detail);
   const personal = detail.kind === "personal";
   const visibleFilters = detail.kind === "role" ? { ...filters, role: detail.key } : personal ? {} : filters;
@@ -416,7 +457,9 @@ export function renderMonitoring(t, source, filters = {}, { open, changePage, sh
   const board = report?.readySnapshot?.boards?.[filters.year ?? ""];
   const ready = board ? board.ready : [counts?.ready, counts?.readyVerified, counts?.readyCandidates].every(Number.isInteger)
     ? counts.ready : null;
-  const checks = board ? board.checked + "/" + board.totalChecks
+  const mineFeatures = board?.features;
+  const checks = mineFeatures ? mineFeatures.mine + "/" + (mineFeatures.mine + mineFeatures.open)
+    : board ? board.checked + "/" + board.totalChecks
     : report?.checked == null || report?.totalChecks == null ? null : report.checked + "/" + report.totalChecks;
   const out = v_flex().min_w(0).gap(12)
     .child(h_flex().gap(8).items_stretch()
@@ -425,8 +468,8 @@ export function renderMonitoring(t, source, filters = {}, { open, changePage, sh
       .child(metric(t, "ready", "Ready to Review", ready, PALETTE.amber, showDetail, 2))
       .child(metric(t, "checks", "Fitur saya", checks, PALETTE.lilac, showDetail, 3)))
     .when(Boolean(board), (el) => el.child(dim(t, [board.read + "/" + board.total + " NCM terbaca",
-      board.partial + " baru sebagian", board.byOthers + " sudah direview orang lain",
-      board.beOnly + " ada hasil BE tanpa ceklis", board.unverified ? board.unverified + " belum terverifikasi" : ""]
+      board.done + " sudah saya review", board.byOthers + " direview orang lain",
+      (board.todo ?? 0) + " belum direview siapa pun", board.beOnly ? board.beOnly + " ada hasil BE tanpa ceklis" : ""]
       .filter(Boolean).join(" · "))));
   if (!details) return out.child(dim(t, "Rincian monitoring belum tersedia."));
   const pages = filteredMonitoringPages(report, filters);

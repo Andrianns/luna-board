@@ -225,14 +225,20 @@ export default class LunaBoard extends View {
     const acc = this.account[provider.id] ?? { state: "loading" };
     const main = sessionTab(space);
     const pic = icon(provider.program, 18, t.accent);
-    const body = acc.state === "ok"
+    // While loading, keep the three rows and pulse only their values so the card keeps its height.
+    const skeleton = (width) => div().w(width).h(12).rounded(3).bg(t.raised).loop("opacity", { from: 0.35, to: 0.9, period: 1200 });
+    const body = acc.state === "loading"
+      ? v_flex().gap(5)
+          .child(this.row(t, "account", skeleton(90)))
+          .child(this.row(t, "email", skeleton(170)))
+          .child(this.row(t, "plan", skeleton(90)))
+      : acc.state === "ok"
       ? v_flex().gap(5)
           .child(this.row(t, "account", acc.name))
           .child(this.row(t, "email", acc.email, t.accent))
           .child(this.row(t, "plan", acc.plan))
       : div().text_size(11.5).text_color(t.dim).child(
-          acc.state === "loading" ? "Reading account…"
-            : acc.state === "signed-out" ? `Not signed in to ${provider.name}.`
+          acc.state === "signed-out" ? `Not signed in to ${provider.name}.`
             : acc.state === "unknown" ? "No account reader for this provider."
             : `Could not read account: ${acc.error ?? ""}`);
     return this.card(t)
@@ -374,10 +380,13 @@ export default class LunaBoard extends View {
     // Short on the board; the per-bucket breakdown lives in the PIC & anomali modal.
     const summary = this.offsetFrame(t, this.card(t).min_w(0).border_color(t.accent)
       .child(div().font_semibold().text_size(11).text_color(t.foreground).child("Summary"))
+      // Headline is what is still on me; reviewed by me or by another BE no longer is.
       .child(div().text_size(19).font_semibold().text_color(t.accent)
-        .child(board ? board.done + "/" + board.read + " NCM" : "—"))
+        .child(board ? (board.todo ?? board.read - board.done) + " NCM tanggungan" : "—"))
       .child(div().text_size(10.5).text_color(t.muted)
-        .child(board ? board.read - board.done + " NCM belum saya review" : "Menunggu pemindaian Confluence…"))
+        .child(board ? board.done + board.byOthers + (board.noBackend ?? 0) + "/" + board.read + " beres · " + board.done + " saya · "
+          + board.byOthers + " orang lain" + (board.noBackend ? " · " + board.noBackend + " tanpa BE" : "")
+          : "Menunggu pemindaian Confluence…"))
       .child(h_flex().child(this.action(t, "luna-review-summary-details", "PIC & anomali", () =>
         this.openReviewSummary()))), true);
 
